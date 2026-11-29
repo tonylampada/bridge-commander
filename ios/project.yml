@@ -1,0 +1,35 @@
+# xcodegen spec. The .xcodeproj is generated from this file and never checked in:
+#   cd ios && xcodegen generate
+name: BCVoice
+options:
+  bundleIdPrefix: br.com.pensamais
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    # Your Personal Team id. Empty here (no ids in the repo); scripts/device.sh
+    # passes it in, or pick the team once in Xcode → Signing & Capabilities.
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  BCVoice:
+    type: application
+    platform: iOS
+    sources: [BCVoice]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: br.com.pensamais.bcvoice
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: BC Voice
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Push-to-talk: your voice is sent to the board's speech-to-text."
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: BCVoice/Info.plist
+      properties:
+        # Keeps the app alive with the screen locked while its audio session is
+        # active — the only background mode we need (no push: free accounts have no APNs).
+        UIBackgroundModes: [audio]
