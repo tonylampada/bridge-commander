@@ -112,6 +112,10 @@ export const api = {
   // ▶ — the same door `bc-axi hook run` posts to; `trigger` is what the trace
   // line records, so a board run reads as a board run forever after
   runHook: (name) => j('POST', '/api/hooks/run', { name, trigger: 'board' }),
+  // ▶ on a chat code block: one snippet the captain just confirmed, run in the
+  // workspace. Answers when the command ends (or is killed at the timeout) —
+  // a non-zero exit is a 200 with the code in it, not a throw.
+  run: (command) => j('POST', '/api/run', { command }),
   // the board's own clock. Every one of these is a door `bc-axi schedule …`
   // already posts to — the screen grew, the API did not.
   schedules: () => j('GET', '/api/schedules'),

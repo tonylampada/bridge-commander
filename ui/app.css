@@ -1085,20 +1085,38 @@ a.a-uri { color: var(--accent); }
 .md th { background: var(--panel2); color: var(--dim); font-weight: 600; font-size: 13px; white-space: nowrap; }
 .md tbody tr:last-child td { border-bottom: none; }
 
-/* code block copy button — lives in the .codewrap wrapper (added by mdEnhance)
-   so it stays pinned while the code scrolls horizontally under it */
+/* code block buttons — live in the .codewrap wrapper (added by mdEnhance) so
+   they stay pinned while the code scrolls horizontally under them. copy on every
+   block; ▶ run beside it on a shell snippet in the chat (ui/js/runsnippet.js) */
 .md .codewrap { position: relative; margin: 10px 0; }
 .md .codewrap pre { margin: 0; }
-.md .copy-btn {
-  position: absolute; top: 6px; right: 6px; padding: 3px 9px;
+.md .codebtns { position: absolute; top: 6px; right: 6px; display: flex; gap: 6px; }
+.md .copy-btn, .md .run-btn {
+  padding: 3px 9px;
   font: 600 11px/1.4 var(--sans); color: var(--dim);
   background: var(--panel3); border: 1px solid var(--line2); border-radius: 6px;
   opacity: 0; transition: opacity .12s, color .12s, border-color .12s;
 }
-.md .codewrap:hover .copy-btn, .md .copy-btn:focus-visible { opacity: 1; }
-.md .copy-btn:hover { color: var(--text); border-color: var(--faint); }
+.md .codewrap:hover .codebtns button, .md .codebtns button:focus-visible { opacity: 1; }
+.md .copy-btn:hover, .md .run-btn:hover { color: var(--text); border-color: var(--faint); }
 .md .copy-btn.ok { color: var(--ok); border-color: var(--ok); opacity: 1; }
-@media (hover: none) { .md .copy-btn { opacity: .7; } } /* touch: no hover — keep it visible */
+.md .codewrap.runnable .codebtns .run-btn:disabled { opacity: .45; cursor: default; }
+@media (hover: none) { .md .copy-btn, .md .run-btn { opacity: .7; } } /* touch: no hover — keep them visible */
+/* a block with ▶ gets its buttons as a row UNDER the code, always shown: the
+   command is about to be run, so nothing may sit on top of it */
+.md .codewrap.runnable .codebtns { position: static; justify-content: flex-end; margin-top: 4px; }
+.md .codewrap.runnable .codebtns button { opacity: 1; }
+
+/* what a ▶ run printed: folds away, sits flush under its block */
+.md .run-out { margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); font-size: 12px; }
+.md .run-out summary { padding: 5px 10px; cursor: pointer; font: 600 11px/1.5 var(--mono); color: var(--dim); }
+.md .run-out.ok summary { color: var(--ok); }
+.md .run-out.fail summary { color: var(--danger); }
+.md .run-out.running summary { color: var(--warn); list-style: none; cursor: default; }
+.md .run-out.running summary::-webkit-details-marker { display: none; }
+.md .run-out pre { margin: 0; border: none; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; background: none;
+  max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
+.md .run-out .run-note { color: var(--faint); font-style: italic; }
 
 /* highlight.js — token palette tuned to the board's dark navy (no vendor css) */
 .md pre code.hljs { padding: 0; background: none; color: var(--text); }

@@ -659,6 +659,17 @@ function createDevServer(opts) {
         broadcast();
         return sendJson(res, 200, { ok: true, card });
       }
+      // ▶ on a chat code block. The playground runs NOTHING — a fixture board
+      // with a real shell behind it would be a real shell. It answers in the
+      // real route's shape so the button, the dialog and the panel can be seen.
+      if (p === '/api/run' && req.method === 'POST') {
+        const command = String(JSON.parse(await readBody(req) || '{}').command || '');
+        if (!command.trim()) return sendJson(res, 400, { error: 'command required' });
+        await new Promise((r) => setTimeout(r, 600));
+        const fails = /\bexit [1-9]/.test(command);
+        return sendJson(res, 200, { ok: !fails, code: fails ? 1 : 0, signal: null, timedOut: false,
+          truncated: false, ms: 600, output: '(playground: nothing ran)\n$ ' + command });
+      }
       m = /^\/api\/cards\/([^/]+)\/move$/.exec(p);
       if (m && req.method === 'POST') {
         const card = findCard(decodeURIComponent(m[1]));

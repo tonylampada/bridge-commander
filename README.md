@@ -71,6 +71,7 @@ Env knobs (set on the server process):
 | `BC_TURNEND_URL` | — | default callback URL baked into installed turn-end hooks |
 | `BC_SEND_RETRIES` / `BC_SEND_SLEEP_MS` | `3` / `400` | verified-submit tuning for `harness.send` |
 | `BC_HOOK_TIMEOUT_MS` | `120000` | per-script timeout for workspace hooks, lifecycle and named alike |
+| `BC_RUN_TIMEOUT_MS` | `120000` | timeout for a snippet run with ▶ from the chat |
 | `BC_TEARDOWN_TIMEOUT_MS` | `300000` / `60000` | timeout for a playbook's `teardown` command — 5 min at the handoff and archive (un-awaited), 60s at a rework restart (awaited inside `card start`); set, it overrides both |
 | `BC_TTS_IDLE_MS` | `20000` | how long the TTS passthrough waits for the next byte from the engine before hanging up — a gap between bytes, not a cap on the request |
 | `BC_SYSLOAD_MS` | `2000` | monitoring panel (⚙️ → machine load) sample interval; the sampler runs only while the panel is open |
@@ -226,6 +227,20 @@ only. `comment` is cut at 4000 characters and `quote` at 2000; a `page` that is 
 the lieutenant it reached); 400 for an empty comment or a body that is not a JSON object, 409
 when the board has no lieutenant to receive it.
 
+### Running a snippet from the chat
+
+A shell code block in a lieutenant's message (a ` ```bash ` fence, or one with no language) gets a
+**▶ run** button beside **copy**. Click it, read the exact command in the confirm dialog, and the
+server runs it with `bash -lc` as the board's user in the workspace directory. The output
+(stdout and stderr together, the last 64 KB) and the exit code appear under the block when it
+ends, in a panel that folds away. A command still going after 120 seconds is killed with
+everything it started.
+
+It is for the one-liners a lieutenant hands you because its own guard will not run them —
+`gh pr merge 178 --squash`. There is no input and no live output: anything interactive or
+long-running belongs in a terminal. Nothing runs without your click and your OK, and a block
+longer than the dialog can show whole (10 lines, 1000 characters) gets no button.
+
 ### Network exposure
 
 The board has **no application-level auth** — whoever reaches the bind address fully controls
@@ -235,6 +250,12 @@ the board, including starting workers (running code):
 - Private mesh (e.g. Tailscale): set `host` to that interface's address; a loopback listener is
   kept alongside. The mesh is your only auth boundary.
 - **Never bind `0.0.0.0`.**
+
+▶ run is a shell, so that one route also checks the page asking: the request's `Origin` must be
+the address it was sent to (an IP, the machine's name, a `.ts.net` name) or the configured
+`publicUrl`. A site you happen to have open cannot post to it. That narrows who can ask from a
+browser; it does not replace the boundary above — anything that can reach the port can still
+claim an origin.
 
 How it works inside: [ARCHITECTURE.md](ARCHITECTURE.md). The conceptual API
 ([docs/api/overview.md](docs/api/overview.md)) is the spec the implementation follows.
