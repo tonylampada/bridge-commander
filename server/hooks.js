@@ -92,7 +92,7 @@ const DEFAULT_TIMEOUT_MS = 120000;
 // A teardown stops what a whole card's run started (a devcontainer, a compose
 // stack): minutes, not the seconds a hook script takes.
 const TEARDOWN_TIMEOUT_MS = 300000;
-const OUTPUT_CAP = 4096; // combined stdout+stderr bytes kept per run
+const DEFAULT_OUTPUT_CAP = 4096; // combined stdout+stderr bytes kept per run
 
 // hooksDir(workspace) — the one directory this module builds every path from.
 function hooksDir(workspace) { return path.join(workspace, STATE_DIRNAME, HOOKS_DIRNAME); }
@@ -125,12 +125,15 @@ function listHooks(workspace, event) {
 // `hook` is the label the caller reports it by (a hook's filename, a teardown's
 // command line). ok ⇔ exited 0 within the timeout. A spawn/interpreter failure
 // ('error' event: broken shebang, EACCES...) is ok:false with `error` set.
-// opts.tail keeps the LAST OUTPUT_CAP bytes instead of the first — what a
+// opts.tail keeps the LAST cap bytes instead of the first — what a
 // caller wants when the interesting part is where the command gave up.
 // opts.onSpawn(kill) hands the caller a way to end the run early — the whole
 // process group, exactly as the timeout does. What `restart` is built on.
+// opts.cap raises the output kept past the default, for a caller whose reader
+// is a person looking at the output rather than a trace line (server/run.js).
 function runOne(hook, cmd, args, env, cwd, timeoutMs, opts) {
   const tail = !!(opts && opts.tail);
+  const OUTPUT_CAP = (opts && opts.cap > 0) ? opts.cap : DEFAULT_OUTPUT_CAP;
   const startedAt = Date.now();
   const startedIso = new Date(startedAt).toISOString();
   return new Promise((resolve) => {
@@ -403,7 +406,7 @@ function traceSkip(workspace, opts) {
     ok: false,
     timedOut: false,
     skipped: true,
-    output: String((opts && opts.reason) || '').slice(0, OUTPUT_CAP),
+    output: String((opts && opts.reason) || '').slice(0, DEFAULT_OUTPUT_CAP),
   };
   try { fs.appendFileSync(runsFile(workspace), JSON.stringify(rec) + '\n'); } catch (e) {}
   return rec;
@@ -569,7 +572,7 @@ function runTeardown(command, ctx, opts) {
 }
 
 module.exports = {
-  runHooks, runTeardown, listHooks, listAllHooks, namedHookFile, runNamedHook, runningHook,
+  runOne, runHooks, runTeardown, listHooks, listAllHooks, namedHookFile, runNamedHook, runningHook,
   cancelNamedHook, traceSkip, seedHooks, PACKAGED_HOOKS_DIR,
   readRuns, lastRuns, lastRunsFor, hookKey, hooksDir, runsFile, HOOK_NAME_RE: NAME_RE, LIFECYCLE_EVENTS,
   DEFAULT_TIMEOUT_MS, TEARDOWN_TIMEOUT_MS,
