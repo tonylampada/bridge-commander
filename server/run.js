@@ -6,10 +6,12 @@
 // run (`gh pr merge …`). This is the door that saves him the trip to a
 // terminal — so it is the captain's door only: nothing on the board calls it on
 // its own, and the route refuses anything that is not a page of THIS board
-// asking (originAllowed) from the tailnet (runRefusal).
+// asking (originAllowed) from the tailnet — or through the public address as
+// one of the people config runEmails names (runRefusal).
 //
 // Deliberately not a terminal: no stdin, no tty, no streaming. `bash -lc`, a
 // timeout that kills the whole process group, the tail of stdout+stderr.
+const crypto = require('node:crypto');
 const net = require('node:net');
 const { runOne } = require('./hooks');
 
@@ -41,22 +43,29 @@ function unforgeableHost(hostname) {
 // address. A browser names the page it posts from in Origin and a page cannot
 // forge it, so:
 //   - no Origin, or one that does not parse → no (browsers always send it on a POST)
-//   - otherwise Origin must be the very host:port the request was sent to, and
-//     that name must be one a rebinding attack cannot wear
+//   - on the tailnet, Origin must be the very host:port the request was sent
+//     to, and that name must be one a rebinding attack cannot wear
+//   - through the tunnel (`publicUrl` given), Origin must be publicUrl's and
+//     nothing else: the page is the one Cloudflare serves under that name
 // This is CSRF protection and nothing more. WHO may ask at all is runRefusal.
-function originAllowed(origin, host) {
+function originAllowed(origin, host, publicUrl) {
   let o;
   try { o = new URL(String(origin || '')); } catch (e) { return false; }
   if (o.protocol !== 'http:' && o.protocol !== 'https:') return false;
+  if (publicUrl != null) {
+    try { return o.origin === new URL(String(publicUrl)).origin; } catch (e) { return false; }
+  }
   return !!host && o.host === String(host).toLowerCase() && unforgeableHost(o.hostname);
 }
 
-// ---------- tailnet only ----------
-// The board may also be published on a public https name behind a login proxy
-// (config publicUrl — Cloudflare Access in front of a tunnel). That login is
-// good enough for the board and not for a shell, so ▶ stops at the tailnet.
-// Two checks, because the tunnel's connector runs on this machine and its
-// requests arrive from loopback like the captain's own:
+// ---------- who may ask ----------
+// The tailnet, as ever. The board may also be published on a public https name
+// behind a login proxy (config publicUrl — Cloudflare Access in front of a
+// tunnel). Passing that login is good enough for the board and not for a
+// shell, so a request that came through it runs only for an email config
+// runEmails names, proven by the token Access signs (accessRefusal).
+// The tunnel's connector runs on this machine and its requests arrive from
+// loopback like the captain's own, so the headers are the only tell:
 
 // Headers Cloudflare puts on everything it forwards.
 const TUNNEL_HEADERS = ['cf-connecting-ip', 'cf-access-jwt-assertion', 'cf-ray'];
@@ -76,13 +85,102 @@ function tailnetAddress(addr) {
   return net.isIPv6(a) && (a === '::1' || a.startsWith('fd7a:115c:a1e0:'));
 }
 
-// runRefusal(req) -> '' when this caller may run a snippet, else why not. Also
-// what /api/config answers from, so a page that cannot run shows no ▶.
-function runRefusal(req) {
-  if (viaTunnel(req.headers)) return 'run is tailnet-only: this request came through the public address';
-  const addr = req.socket && req.socket.remoteAddress;
-  if (!tailnetAddress(addr)) return 'run is tailnet-only: ' + (addr || 'this address') + ' is neither loopback nor a tailnet address';
-  return '';
+// ---------- through Cloudflare Access ----------
+// Access puts a JWT on every request it lets through: RS256, signed by the
+// team's own keys, with the email that logged in. The team is the one `iss`
+// names (https://<team>.cloudflareaccess.com) and its public keys are at a
+// fixed path under that name — so the fetch below can only ever go to
+// cloudflareaccess.com, whatever the token says.
+const ACCESS_ISS = /^https:\/\/([a-z0-9][a-z0-9-]{0,62})\.cloudflareaccess\.com$/;
+const CERTS_TTL_MS = 60 * 60 * 1000;
+const CERTS_RETRY_MS = 60 * 1000;   // an unknown kid, or a fetch that failed: not before this
+const CERTS_FETCH_MS = 5000;
+const CERTS_TEAMS_MAX = 8;
+const certCache = new Map();        // certs url -> { at, keys: Map(kid -> KeyObject) }
+
+// BC_ACCESS_CERTS_URL replaces the team's address — for tests, and for nothing
+// else: whoever serves those keys signs for everyone.
+function certsUrl(team) {
+  return process.env.BC_ACCESS_CERTS_URL || 'https://' + team + '.cloudflareaccess.com/cdn-cgi/access/certs';
 }
 
-module.exports = { runSnippet, originAllowed, runRefusal, viaTunnel, tailnetAddress, RUN_TIMEOUT_MS, RUN_COMMAND_MAX };
+// -> Map(kid -> KeyObject), or null when the keys could not be had.
+async function fetchCerts(url) {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(CERTS_FETCH_MS), redirect: 'error' });
+    if (!r.ok) return null;
+    const keys = new Map();
+    for (const jwk of (await r.json()).keys || []) {
+      if (!jwk || jwk.kty !== 'RSA' || typeof jwk.kid !== 'string') continue;
+      try { keys.set(jwk.kid, crypto.createPublicKey({ key: jwk, format: 'jwk' })); } catch (e) {}
+    }
+    return keys;
+  } catch (e) { return null; }
+}
+
+// The team's key with this kid, from the cache when it can be. Keys rotate, so
+// a kid the cache has never seen earns one fresh look — at most one a minute.
+async function accessKey(team, kid) {
+  const url = certsUrl(team);
+  let c = certCache.get(url);
+  const age = c ? Date.now() - c.at : Infinity;
+  if (age > CERTS_TTL_MS || (!c.keys.has(kid) && age > CERTS_RETRY_MS)) {
+    const got = await fetchCerts(url);
+    // a failed fetch keeps what we had and comes back in a minute, not an hour
+    c = { at: Date.now() - (got ? 0 : CERTS_TTL_MS - CERTS_RETRY_MS), keys: got || (c && c.keys) || new Map() };
+    if (!certCache.has(url) && certCache.size >= CERTS_TEAMS_MAX) certCache.clear();
+    certCache.set(url, c);
+  }
+  return c.keys.get(kid) || null;
+}
+
+const b64json = (s) => JSON.parse(Buffer.from(String(s), 'base64url').toString('utf8'));
+
+// accessRefusal(token, { emails, team? }) -> '' when the token is one Access
+// signed, still valid, for an email on the list; else why not.
+//   emails: config runEmails. Empty means nobody runs through the tunnel.
+//   team:   config runTeam, optional — the one team whose tokens count.
+// The cheap checks come first, so only a token that claims an allowed email
+// costs a look at the keys.
+async function accessRefusal(token, opts) {
+  const o = opts || {};
+  const emails = (Array.isArray(o.emails) ? o.emails : [])
+    .filter((e) => typeof e === 'string' && e.trim()).map((e) => e.trim().toLowerCase());
+  if (!emails.length) return 'nobody is allowed (config runEmails is empty)';
+  if (typeof token !== 'string' || !token) return 'no Cloudflare Access token on the request';
+  const parts = token.split('.');
+  let head, claims;
+  try { head = b64json(parts[0]); claims = b64json(parts[1]); } catch (e) {}
+  if (parts.length !== 3 || !head || !claims || typeof head !== 'object' || typeof claims !== 'object') return 'the Access token is malformed';
+  if (head.alg !== 'RS256' || typeof head.kid !== 'string') return 'the Access token is not RS256 with a key id';
+  const iss = ACCESS_ISS.exec(typeof claims.iss === 'string' ? claims.iss : '');
+  if (!iss) return 'the Access token names no Cloudflare Access team';
+  const pinned = typeof o.team === 'string' ? o.team.trim().toLowerCase().replace(/\.cloudflareaccess\.com$/, '') : '';
+  if (pinned && iss[1] !== pinned) return 'the Access token is from another team';
+  const now = Date.now() / 1000;
+  if (typeof claims.exp !== 'number' || claims.exp <= now) return 'the Access token has expired';
+  if (typeof claims.nbf === 'number' && claims.nbf > now + 60) return 'the Access token is not valid yet';
+  const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
+  if (!email || !emails.includes(email)) return (email || 'a token with no email') + ' is not in config runEmails';
+  const key = await accessKey(iss[1], head.kid);
+  if (!key) return 'no key to check the Access token against';
+  let good = false;
+  try {
+    good = crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), key, Buffer.from(parts[2], 'base64url'));
+  } catch (e) {}
+  return good ? '' : 'the Access token has a bad signature';
+}
+
+// runRefusal(req, { emails, team? }) -> '' when this caller may run a snippet,
+// else why not. Also what /api/config answers from, so a page that cannot run
+// shows no ▶. The connection is loopback or tailnet either way; one that
+// Cloudflare forwarded must also carry a token accessRefusal takes.
+async function runRefusal(req, opts) {
+  const addr = req.socket && req.socket.remoteAddress;
+  if (!tailnetAddress(addr)) return 'run is tailnet-only: ' + (addr || 'this address') + ' is neither loopback nor a tailnet address';
+  if (!viaTunnel(req.headers)) return '';
+  const why = await accessRefusal(req.headers['cf-access-jwt-assertion'], opts);
+  return why ? 'run through the public address refused: ' + why : '';
+}
+
+module.exports = { runSnippet, originAllowed, runRefusal, accessRefusal, viaTunnel, tailnetAddress, RUN_TIMEOUT_MS, RUN_COMMAND_MAX };

@@ -52,6 +52,8 @@ Per-workspace config lives in `.bridge-commander/config.json`:
 | `tts` | — | speak agent messages through an external TTS engine: `{"url": "http://127.0.0.1:8883", "lang": "pt", "voice": null, "params": {}}` (voxbench API). Absent = the board stays silent. The **server** reaches the engine: the browser talks to `/api/tts/*` on the board's own origin and the url only has to be reachable from the machine running the server (no CORS, no tailnet on the phone) |
 | `stt` | — | dictation and call mode through an external STT engine: `{"url": "http://127.0.0.1:8878"}` (whisper_server API). Absent = no 🎤, no 📞. Proxied through `/api/stt/*` like `tts` |
 | `publicUrl` | — | the board's https address, if it has one (e.g. `https://myboard.tail1234.ts.net`): a page opened over plain http names it where a secure context is needed (the call's microphone) |
+| `runEmails` | — | who may use ▶ run through the public address: the Cloudflare Access logins allowed, e.g. `["you@example.com"]`. Absent or empty = nobody; the tailnet needs no entry — see network exposure below |
+| `runTeam` | — | optional: the one Cloudflare Access team whose tokens count for `runEmails` (`myteam`, as in `myteam.cloudflareaccess.com`). Absent = the team each token names |
 | `push` | — | Web Push contact: `{"subject": "mailto:you@example.com"}` (the VAPID `sub` claim; must be `mailto:` or `https:`). Absent = the project URL. Push itself needs no config — see below |
 
 Voice (TTS, dictation, call mode, push), end to end: [docs/voice.md](docs/voice.md).
@@ -251,13 +253,17 @@ the board, including starting workers (running code):
   kept alongside. The mesh is your only auth boundary.
 - **Never bind `0.0.0.0`.**
 
-▶ run is a shell, so that one route asks for more than reaching the port. It is **tailnet-only**:
-the connection must come from loopback or a Tailscale address, and a request that arrived
-through the public address (`publicUrl` — it carries Cloudflare's `Cf-Ray` / `Cf-Connecting-IP` /
-`Cf-Access-Jwt-Assertion` headers) is refused with a 403 whatever login sits in front of it. The
-board opened from that address shows no ▶ at all. On top of that the request's `Origin` must be
-the address it was sent to (an IP, the machine's name, a `.ts.net` name), so a site you happen
-to have open cannot post to it — that part is CSRF protection, not auth.
+▶ run is a shell, so that one route asks for more than reaching the port. The connection must
+come from loopback or a Tailscale address. A request that arrived through the public address
+(`publicUrl` behind Cloudflare Access — it carries Cloudflare's `Cf-Ray` / `Cf-Connecting-IP` /
+`Cf-Access-Jwt-Assertion` headers) must also prove who logged in: the Access token has to be
+signed by the team's keys (fetched from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`
+and cached), unexpired, and for an email listed in `runEmails`. Anyone else who passed the login
+gets a 403 and a board with no ▶ at all — and with `runEmails` unset that is everyone. The team
+is the one the token names; set `runTeam` to accept only yours. On top of that the request's
+`Origin` must be the address it was sent to (an IP, the machine's name, a `.ts.net` name) — or,
+through the public address, `publicUrl` itself — so a site you happen to have open cannot post
+to it. That part is CSRF protection, not auth.
 
 How it works inside: [ARCHITECTURE.md](ARCHITECTURE.md). The conceptual API
 ([docs/api/overview.md](docs/api/overview.md)) is the spec the implementation follows.

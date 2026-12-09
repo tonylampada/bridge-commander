@@ -85,7 +85,7 @@ const gitrev = require(path.join(__dirname, 'gitrev.js'));
 const { charterPath, readCharter, writeCharter } = require(path.join(__dirname, 'charter.js'));
 const { resolveFileIn, pageInfo } = require(path.join(__dirname, 'ltpage.js'));
 const ltactions = require(path.join(__dirname, 'ltactions.js'));
-const { runSnippet, originAllowed, runRefusal, RUN_COMMAND_MAX } = require(path.join(__dirname, 'run.js'));
+const { runSnippet, originAllowed, runRefusal, viaTunnel, RUN_COMMAND_MAX } = require(path.join(__dirname, 'run.js'));
 const { ONBOARDING_STEPS } = require(path.join(__dirname, 'firstrun.js'));
 const webpush = require(path.join(__dirname, 'webpush.js'));
 const { proxyTts } = require(path.join(__dirname, 'ttsproxy.js'));
@@ -229,6 +229,13 @@ function userConfig() {
   // secure context — the call's microphone.
   if (typeof c.publicUrl === 'string' && /^https:\/\/\S+$/.test(c.publicUrl.trim())) out.publicUrl = c.publicUrl.trim();
   return out;
+}
+// Who may ▶ run through the public address (server/run.js): config.json
+//   "runEmails": ["you@example.com"]   the Cloudflare Access logins that may; absent = nobody
+//   "runTeam": "myteam"                optional: only tokens from <myteam>.cloudflareaccess.com
+function runAccess() {
+  const c = readConfig();
+  return { emails: c.runEmails, team: c.runTeam };
 }
 // External TTS engine (voxbench API), optional: config.json
 //   "tts": { "url": "http://127.0.0.1:8883", "voice": null, "lang": "pt", "params": {} }
@@ -4821,9 +4828,10 @@ const server = http.createServer(async (req, res) => {
     // ----- reads -----
     if (route === 'GET /api/board') return sendJson(res, 200, publicBoard(url.searchParams.get('user') || 'user'));
     // `run: false` is per REQUEST, not config: the page asking could not use ▶
-    // (server/run.js) — it came through the public address — so it shows no
-    // button. Absent everywhere else: the answer is what it always was.
-    if (route === 'GET /api/config') return sendJson(res, 200, Object.assign(userConfig(), runRefusal(req) ? { run: false } : {}));
+    // (server/run.js) — it came through the public address as someone config
+    // runEmails does not name — so it shows no button. Absent everywhere else:
+    // the answer is what it always was.
+    if (route === 'GET /api/config') return sendJson(res, 200, Object.assign(userConfig(), await runRefusal(req, runAccess()) ? { run: false } : {}));
     // ----- the TTS engine, on the board's own origin -----
     // Any method, any path under the prefix, streamed both ways. No engine
     // configured means no route at all: this falls through to the ordinary 404
@@ -5755,18 +5763,19 @@ const server = http.createServer(async (req, res) => {
     // The captain clicked ▶ on a snippet a lieutenant handed him and confirmed
     // the dialog showing it. `bash -lc` as the board's user, in the workspace.
     // The one write route that checks WHO is asking: a shell is worth more than
-    // a card move, so it stops at the tailnet (never through the public
-    // address, whatever login sits in front of it) and takes only a page of
-    // this board.
+    // a card move, so it stops at the tailnet — or, through the public address,
+    // at the emails config runEmails names — and takes only a page of this
+    // board.
     // The answer is 200 the moment the run starts and the JSON comes last, with
     // a space every few seconds in between — whitespace before a JSON value is
     // legal, and it keeps a proxy in front of the board from giving up on a
     // command that is quietly taking its two minutes.
     if (route === 'POST /api/run') {
-      const refused = runRefusal(req);
+      const refused = await runRefusal(req, runAccess());
       if (refused) return sendJson(res, 403, { error: refused });
       if (!jsonRequest(req)) return sendJson(res, 415, { error: 'send Content-Type: application/json' });
-      if (!originAllowed(req.headers.origin, req.headers.host)) {
+      // through the tunnel the page is publicUrl's ('' when there is none: nobody's)
+      if (!originAllowed(req.headers.origin, req.headers.host, viaTunnel(req.headers) ? userConfig().publicUrl || '' : undefined)) {
         return sendJson(res, 403, { error: 'run is for a page of this board only' });
       }
       let body;
