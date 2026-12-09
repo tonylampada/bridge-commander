@@ -85,6 +85,7 @@ const gitrev = require(path.join(__dirname, 'gitrev.js'));
 const { charterPath, readCharter, writeCharter } = require(path.join(__dirname, 'charter.js'));
 const { resolveFileIn, pageInfo } = require(path.join(__dirname, 'ltpage.js'));
 const ltactions = require(path.join(__dirname, 'ltactions.js'));
+const { runSnippet, originAllowed, runRefusal, RUN_COMMAND_MAX } = require(path.join(__dirname, 'run.js'));
 const { ONBOARDING_STEPS } = require(path.join(__dirname, 'firstrun.js'));
 const webpush = require(path.join(__dirname, 'webpush.js'));
 const { proxyTts } = require(path.join(__dirname, 'ttsproxy.js'));
@@ -2582,6 +2583,9 @@ function forgetEventKeys(id) {
 // PR-watch path), so a hook can still reach paths inside $BC_WORKTREE.
 const HOOK_TIMEOUT_MS = parseInt(process.env.BC_HOOK_TIMEOUT_MS, 10) > 0
   ? parseInt(process.env.BC_HOOK_TIMEOUT_MS, 10) : 0; // 0 = the module default (~120s)
+// ▶ on a chat code block: 0 = the module default too (server/run.js, ~120s)
+const RUN_SNIPPET_TIMEOUT_MS = parseInt(process.env.BC_RUN_TIMEOUT_MS, 10) > 0
+  ? parseInt(process.env.BC_RUN_TIMEOUT_MS, 10) : 0;
 
 // Hook env context: prefer the live worker record, fall back to the card's
 // own attributes (the worker registry entry may already be gone on archive).
@@ -4816,7 +4820,10 @@ const server = http.createServer(async (req, res) => {
 
     // ----- reads -----
     if (route === 'GET /api/board') return sendJson(res, 200, publicBoard(url.searchParams.get('user') || 'user'));
-    if (route === 'GET /api/config') return sendJson(res, 200, userConfig());
+    // `run: false` is per REQUEST, not config: the page asking could not use ▶
+    // (server/run.js) — it came through the public address — so it shows no
+    // button. Absent everywhere else: the answer is what it always was.
+    if (route === 'GET /api/config') return sendJson(res, 200, Object.assign(userConfig(), runRefusal(req) ? { run: false } : {}));
     // ----- the TTS engine, on the board's own origin -----
     // Any method, any path under the prefix, streamed both ways. No engine
     // configured means no route at all: this falls through to the ordinary 404
@@ -5743,6 +5750,38 @@ const server = http.createServer(async (req, res) => {
         if (e && e.code === 'EBUSY') return sendJson(res, 409, { error: e.message, running: e.running });
         throw e;
       }
+    }
+    // ----- ▶ on a chat code block (server/run.js) -----
+    // The captain clicked ▶ on a snippet a lieutenant handed him and confirmed
+    // the dialog showing it. `bash -lc` as the board's user, in the workspace.
+    // The one write route that checks WHO is asking: a shell is worth more than
+    // a card move, so it stops at the tailnet (never through the public
+    // address, whatever login sits in front of it) and takes only a page of
+    // this board.
+    // The answer is 200 the moment the run starts and the JSON comes last, with
+    // a space every few seconds in between — whitespace before a JSON value is
+    // legal, and it keeps a proxy in front of the board from giving up on a
+    // command that is quietly taking its two minutes.
+    if (route === 'POST /api/run') {
+      const refused = runRefusal(req);
+      if (refused) return sendJson(res, 403, { error: refused });
+      if (!jsonRequest(req)) return sendJson(res, 415, { error: 'send Content-Type: application/json' });
+      if (!originAllowed(req.headers.origin, req.headers.host)) {
+        return sendJson(res, 403, { error: 'run is for a page of this board only' });
+      }
+      let body;
+      try { body = JSON.parse(await readBody(req) || '{}'); } catch (e) { body = null; }
+      const command = body && typeof body.command === 'string' ? body.command : '';
+      if (!command.trim()) return sendJson(res, 400, { error: 'command required' });
+      if (command.length > RUN_COMMAND_MAX) return sendJson(res, 413, { error: 'command too long' });
+      console.log(now() + ' run: ' + JSON.stringify(clip(command, 500)));
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      const beat = setInterval(() => res.write(' '), 10000);
+      let result;
+      try { result = await runSnippet(command, WORKSPACE, RUN_SNIPPET_TIMEOUT_MS); }
+      finally { clearInterval(beat); }
+      console.log(now() + ' run: ' + (result.timedOut ? 'timed out' : 'exit ' + result.code) + ' in ' + result.ms + 'ms');
+      return res.end(JSON.stringify(Object.assign({ ok: result.code === 0 && !result.timedOut }, result)));
     }
     // The trace, newest first. Reads the tail — never the whole file.
     if (route === 'GET /api/hookruns') {

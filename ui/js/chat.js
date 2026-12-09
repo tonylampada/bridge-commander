@@ -7,6 +7,7 @@ import { api } from './api.js';
 import { composerPaste } from './composerpaste.js';
 import { esc, hhmm, dayLabel, cardEmoji, setHtmlIfChanged, fmtSize, isImageMime, statusBlockHtml, ctxBarHtml, owedIndHtml } from './util.js';
 import { md, mdEnhance, copyText } from './md.js';
+import { addRunButton } from './runsnippet.js';
 import { speakMessage, trackMessages } from './voice.js';
 import { openAttachment } from './detail.js';
 import { avatarHtml } from './avatars.js';
@@ -18,6 +19,10 @@ import { mountMic } from './mic.js';
 import { mountCallButton, syncButton as syncCallButton } from './call.js';
 import { mountPageButton, syncPageButton } from './ltpage.js';
 import { activityHtml, onActivity } from './activity.js';
+
+// ▶ run beside copy, on a shell snippet a lieutenant wrote — never on a slash
+// command's console output, which is the harness talking, not an offer.
+const RUNNABLE = { onCode: (wrap, code) => { if (wrap.closest('.msg.agent')) addRunButton(wrap, code); } };
 
 const feedEl = document.getElementById('chat-feed');
 const titleEl = document.getElementById('chat-title');
@@ -523,13 +528,13 @@ export function renderChat() {
     for (const el of feedEl.querySelectorAll('.msg.typing')) el.remove();
     const fresh = blocks.slice(prev.blocks.length);
     feedEl.insertAdjacentHTML('beforeend', fresh.map((b) => b.html).join('') + tail);
-    mdEnhance(feedEl);
+    mdEnhance(feedEl, RUNNABLE);
     wireSpeak(fresh, target);
     if (switched) scrollFeedToBottom();
     else if (pinned) feedEl.scrollTop = feedEl.scrollHeight;
   } else {
     feedEl.innerHTML = blocks.map((b) => b.html).join('') + tail || emptyFeedHtml(lt);
-    mdEnhance(feedEl);
+    mdEnhance(feedEl, RUNNABLE);
     wireSpeak(blocks, target);
     if (switched) scrollFeedToBottom(); // deferred: the feed may still be hidden this frame
     else if (pinned) feedEl.scrollTop = feedEl.scrollHeight;

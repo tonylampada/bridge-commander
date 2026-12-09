@@ -7,10 +7,11 @@
 //
 // Rendering is a two-step contract: insert md(src) as innerHTML, then call
 // mdEnhance(container) on the surrounding element. The enhance pass adds copy
-// buttons to code blocks, lazy-loads highlight.js for syntax color, and
-// lazy-loads mermaid to swap ```mermaid fences for inline diagrams (click =
-// fullscreen). Each enhancement is per-node guarded, so calling mdEnhance
-// again after a re-render is cheap and idempotent.
+// buttons to code blocks (and whatever the caller's onCode adds beside them),
+// lazy-loads highlight.js for syntax color, and lazy-loads mermaid to swap
+// ```mermaid fences for inline diagrams (click = fullscreen). Each enhancement
+// is per-node guarded, so calling mdEnhance again after a re-render is cheap
+// and idempotent.
 import { esc } from './util.js';
 
 // Where an <img> in board markdown actually points. Markdown has no base of its
@@ -116,7 +117,10 @@ const loadMermaid = () => loadScript('/ui/vendor/mermaid.min.js', () => {
   return mm;
 });
 
-export function mdEnhance(root) {
+// opts.onCode(wrap, code) is called once per code block, when its .codewrap is
+// first built and before highlight.js touches it — how a surface adds its own
+// button beside copy (the chat's ▶ run, ui/js/runsnippet.js).
+export function mdEnhance(root, opts) {
   if (!root || !root.querySelectorAll) return;
   for (const code of root.querySelectorAll('pre > code')) {
     const pre = code.parentElement;
@@ -124,7 +128,8 @@ export function mdEnhance(root) {
       renderMermaid(pre, code);
       continue;
     }
-    addCopyButton(pre, code);
+    const wrap = addCopyButton(pre, code);
+    if (wrap && opts && opts.onCode) opts.onCode(wrap, code);
     if (!code.dataset.hl) { code.dataset.hl = '1'; loadHljs().then((h) => h.highlightElement(code)).catch(() => {}); }
   }
 }
@@ -159,9 +164,10 @@ function execCopy(text) {
 // ---------- code blocks: copy button ----------
 // The button lives in a position:relative wrapper AROUND the pre (not inside
 // it) so it stays put when the code scrolls horizontally. Hover-reveal on
-// pointer devices; always faintly visible on touch (see app.css).
+// pointer devices; always faintly visible on touch (see app.css). Returns the
+// wrapper when it built one, null for a block that already had it.
 function addCopyButton(pre, code) {
-  if (pre.parentElement && pre.parentElement.classList.contains('codewrap')) return;
+  if (pre.parentElement && pre.parentElement.classList.contains('codewrap')) return null;
   const wrap = document.createElement('div');
   wrap.className = 'codewrap';
   pre.replaceWith(wrap);
@@ -176,7 +182,11 @@ function addCopyButton(pre, code) {
     btn.classList.toggle('ok', done);
     setTimeout(() => { btn.textContent = 'copy'; btn.classList.remove('ok'); }, 1500);
   });
-  wrap.appendChild(btn);
+  const btns = document.createElement('div');
+  btns.className = 'codebtns';
+  btns.appendChild(btn);
+  wrap.appendChild(btns);
+  return wrap;
 }
 
 // ---------- mermaid diagrams ----------
