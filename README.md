@@ -53,7 +53,7 @@ Per-workspace config lives in `.bridge-commander/config.json`:
 | `stt` | — | dictation and call mode through an external STT engine: `{"url": "http://127.0.0.1:8878"}` (whisper_server API). Absent = no 🎤, no 📞. Proxied through `/api/stt/*` like `tts` |
 | `publicUrl` | — | the board's https address, if it has one (e.g. `https://myboard.tail1234.ts.net`): a page opened over plain http names it where a secure context is needed (the call's microphone) |
 | `runEmails` | — | who may use ▶ run through the public address: the Cloudflare Access logins allowed, e.g. `["you@example.com"]`. Absent or empty = nobody; the tailnet needs no entry — see network exposure below |
-| `runTeam` | — | optional: the one Cloudflare Access team whose tokens count for `runEmails` (`myteam`, as in `myteam.cloudflareaccess.com`). Absent = the team each token names |
+| `runTeam` | — | the Cloudflare Access team that signs those logins: `myteam`, as in `myteam.cloudflareaccess.com`. Required with `runEmails` — absent = nobody runs through the public address |
 | `push` | — | Web Push contact: `{"subject": "mailto:you@example.com"}` (the VAPID `sub` claim; must be `mailto:` or `https:`). Absent = the project URL. Push itself needs no config — see below |
 
 Voice (TTS, dictation, call mode, push), end to end: [docs/voice.md](docs/voice.md).
@@ -257,10 +257,10 @@ the board, including starting workers (running code):
 come from loopback or a Tailscale address. A request that arrived through the public address
 (`publicUrl` behind Cloudflare Access — it carries Cloudflare's `Cf-Ray` / `Cf-Connecting-IP` /
 `Cf-Access-Jwt-Assertion` headers) must also prove who logged in: the Access token has to be
-signed by the team's keys (fetched from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`
-and cached), unexpired, and for an email listed in `runEmails`. Anyone else who passed the login
-gets a 403 and a board with no ▶ at all — and with `runEmails` unset that is everyone. The team
-is the one the token names; set `runTeam` to accept only yours. On top of that the request's
+issued by your team (`runTeam`), signed by its keys (fetched from
+`https://<runTeam>.cloudflareaccess.com/cdn-cgi/access/certs` and cached), unexpired, and for an
+email listed in `runEmails`. Anyone else who passed the login gets a 403 and a board with no ▶
+at all — and with `runEmails` or `runTeam` unset that is everyone. On top of that the request's
 `Origin` must be the address it was sent to (an IP, the machine's name, a `.ts.net` name) — or,
 through the public address, `publicUrl` itself — so a site you happen to have open cannot post
 to it. That part is CSRF protection, not auth.

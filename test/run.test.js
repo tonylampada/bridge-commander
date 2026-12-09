@@ -128,7 +128,7 @@ const tunnel = (token, more) => Object.assign({ 'Content-Type': 'application/jso
 
 test('through the public address: no runEmails, no shell — whatever the request says', async () => {
   const team = await accessTeam().listen();
-  const s = await startServer({ env: { BC_ACCESS_CERTS_URL: team.url }, seed: config({ publicUrl: PUBLIC_URL }) });
+  const s = await startServer({ env: { BC_ACCESS_CERTS_URL: team.url }, seed: config({ publicUrl: PUBLIC_URL, runTeam: 'myteam' }) });
   try {
     const marker = path.join(s.dir, 'ran');
     const cmd = 'touch ' + JSON.stringify(marker);
@@ -160,7 +160,7 @@ test('through the public address: no runEmails, no shell — whatever the reques
 test('through the public address: the Access token of an email in runEmails runs', async () => {
   const team = await accessTeam().listen();
   const s = await startServer({ env: { BC_ACCESS_CERTS_URL: team.url },
-    seed: config({ publicUrl: PUBLIC_URL, runEmails: ['someone@example.com', 'Captain@Example.com'] }) });
+    seed: config({ publicUrl: PUBLIC_URL, runTeam: 'myteam', runEmails: ['someone@example.com', 'Captain@Example.com'] }) });
   try {
     const marker = path.join(s.dir, 'ran');
     const cmd = 'touch ' + JSON.stringify(marker);
@@ -184,7 +184,9 @@ test('through the public address: the Access token of an email in runEmails runs
     await refused(tunnel(team.token({ exp: undefined })), /expired/, 'no exp at all');
     await refused(tunnel(team.token({ email: 'other@example.com' })), /other@example\.com is not in config runEmails/, 'another login');
     await refused(tunnel(team.token({ email: undefined, common_name: 'svc' })), /not in config runEmails/, 'a service token');
-    await refused(tunnel(team.token({ iss: 'https://evil.example' })), /no Cloudflare Access team/, 'issued elsewhere');
+    await refused(tunnel(team.token({ iss: 'https://evil.example' })), /not from team myteam/, 'issued elsewhere');
+    await refused(tunnel(team.token({ iss: 'https://theirs.cloudflareaccess.com' })), /not from team myteam/, "somebody else's Access team");
+    await refused(tunnel(team.token({ iss: undefined })), /not from team myteam/, 'no issuer');
     await refused(tunnel(Buffer.from('{"alg":"none"}').toString('base64url') + '.' + p + '.'), /RS256/, 'alg none');
     assert.strictEqual(fs.existsSync(marker), false, 'none of them ran anything');
 
@@ -207,18 +209,42 @@ test('through the public address: the Access token of an email in runEmails runs
   } finally { await s.stop(); await team.close(); }
 });
 
-test('through the public address: runTeam pins the one team whose tokens count', async () => {
+test('through the public address: no runTeam, no shell — a team must be named for its signature to count', async () => {
+  const team = await accessTeam().listen();
+  const s = await startServer({ env: { BC_ACCESS_CERTS_URL: team.url },
+    seed: config({ publicUrl: PUBLIC_URL, runEmails: ['captain@example.com'] }) });
+  try {
+    const marker = path.join(s.dir, 'ran');
+    const r = await run(s, 'touch ' + JSON.stringify(marker), tunnel(team.token()));
+    assert.strictEqual(r.status, 403);
+    assert.match(r.body.error, /public address refused.*runTeam is unset/);
+    assert.strictEqual(fs.existsSync(marker), false, 'nothing ran');
+    assert.strictEqual(team.hits, 0, 'and nobody went looking for keys');
+    const cfg = await fetch(s.base + '/api/config', { headers: tunnel(team.token()) }).then((x) => x.json());
+    assert.strictEqual(cfg.run, false);
+  } finally { await s.stop(); await team.close(); }
+});
+
+test('accessRefusal: only the team config runTeam names, however it is spelled', async () => {
   const team = await accessTeam().listen();
   process.env.BC_ACCESS_CERTS_URL = team.url;
   try {
     const emails = ['captain@example.com'];
-    assert.strictEqual(await accessRefusal(team.token(), { emails }), '');
     assert.strictEqual(await accessRefusal(team.token(), { emails, team: 'myteam' }), '');
     assert.strictEqual(await accessRefusal(team.token(), { emails, team: 'MyTeam.cloudflareaccess.com' }), '');
-    assert.match(await accessRefusal(team.token(), { emails, team: 'theirs' }), /another team/);
+    assert.strictEqual(await accessRefusal(team.token(), { emails, team: 'https://myteam.cloudflareaccess.com/' }), '');
+    assert.match(await accessRefusal(team.token(), { emails, team: 'theirs' }), /not from team theirs/);
+    for (const unset of [undefined, '', '  ', 7, null]) {
+      assert.match(await accessRefusal(team.token(), { emails, team: unset }), /runTeam is unset/, String(unset));
+    }
+    // a name that could send the key fetch somewhere else is no team at all
+    for (const bad of ['evil.example/x', 'a.b', 'evil.example#', '-x', 'my team']) {
+      assert.match(await accessRefusal(team.token(), { emails, team: bad }), /not a Cloudflare Access team name/, bad);
+    }
+    assert.match(await accessRefusal(team.token(), { emails: [], team: 'myteam' }), /runEmails is empty/);
     // a key id the team does not publish: nothing to check against
     const other = accessTeam('key-2');
-    assert.match(await accessRefusal(other.token(), { emails }), /no key/);
+    assert.match(await accessRefusal(other.token(), { emails, team: 'myteam' }), /no key/);
   } finally { delete process.env.BC_ACCESS_CERTS_URL; await team.close(); }
 });
 

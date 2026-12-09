@@ -63,7 +63,7 @@ function originAllowed(origin, host, publicUrl) {
 // behind a login proxy (config publicUrl — Cloudflare Access in front of a
 // tunnel). Passing that login is good enough for the board and not for a
 // shell, so a request that came through it runs only for an email config
-// runEmails names, proven by the token Access signs (accessRefusal).
+// runEmails names, proven by the token our Access team signs (accessRefusal).
 // The tunnel's connector runs on this machine and its requests arrive from
 // loopback like the captain's own, so the headers are the only tell:
 
@@ -87,15 +87,15 @@ function tailnetAddress(addr) {
 
 // ---------- through Cloudflare Access ----------
 // Access puts a JWT on every request it lets through: RS256, signed by the
-// team's own keys, with the email that logged in. The team is the one `iss`
-// names (https://<team>.cloudflareaccess.com) and its public keys are at a
-// fixed path under that name — so the fetch below can only ever go to
-// cloudflareaccess.com, whatever the token says.
-const ACCESS_ISS = /^https:\/\/([a-z0-9][a-z0-9-]{0,62})\.cloudflareaccess\.com$/;
+// team's own keys, with the email that logged in. Anyone can open a team of
+// their own and have it sign any email, so a signature counts only from the
+// team config runTeam names: `iss` must be https://<runTeam>.cloudflareaccess.com
+// and the keys come from that address and no other — nothing in the token
+// chooses where we look.
+const ACCESS_TEAM = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const CERTS_TTL_MS = 60 * 60 * 1000;
 const CERTS_RETRY_MS = 60 * 1000;   // an unknown kid, or a fetch that failed: not before this
 const CERTS_FETCH_MS = 5000;
-const CERTS_TEAMS_MAX = 8;
 const certCache = new Map();        // certs url -> { at, keys: Map(kid -> KeyObject) }
 
 // BC_ACCESS_CERTS_URL replaces the team's address — for tests, and for nothing
@@ -128,7 +128,6 @@ async function accessKey(team, kid) {
     const got = await fetchCerts(url);
     // a failed fetch keeps what we had and comes back in a minute, not an hour
     c = { at: Date.now() - (got ? 0 : CERTS_TTL_MS - CERTS_RETRY_MS), keys: got || (c && c.keys) || new Map() };
-    if (!certCache.has(url) && certCache.size >= CERTS_TEAMS_MAX) certCache.clear();
     certCache.set(url, c);
   }
   return c.keys.get(kid) || null;
@@ -136,10 +135,11 @@ async function accessKey(team, kid) {
 
 const b64json = (s) => JSON.parse(Buffer.from(String(s), 'base64url').toString('utf8'));
 
-// accessRefusal(token, { emails, team? }) -> '' when the token is one Access
+// accessRefusal(token, { emails, team }) -> '' when the token is one our team
 // signed, still valid, for an email on the list; else why not.
 //   emails: config runEmails. Empty means nobody runs through the tunnel.
-//   team:   config runTeam, optional — the one team whose tokens count.
+//   team:   config runTeam (`myteam`, or the whole myteam.cloudflareaccess.com).
+//           Unset means nobody, too.
 // The cheap checks come first, so only a token that claims an allowed email
 // costs a look at the keys.
 async function accessRefusal(token, opts) {
@@ -147,22 +147,21 @@ async function accessRefusal(token, opts) {
   const emails = (Array.isArray(o.emails) ? o.emails : [])
     .filter((e) => typeof e === 'string' && e.trim()).map((e) => e.trim().toLowerCase());
   if (!emails.length) return 'nobody is allowed (config runEmails is empty)';
+  const team = typeof o.team === 'string' ? o.team.trim().toLowerCase().replace(/^https:\/\//, '').replace(/\.cloudflareaccess\.com\/?$/, '') : '';
+  if (!ACCESS_TEAM.test(team)) return 'nobody is allowed (config runTeam is ' + (team ? 'not a Cloudflare Access team name' : 'unset') + ')';
   if (typeof token !== 'string' || !token) return 'no Cloudflare Access token on the request';
   const parts = token.split('.');
   let head, claims;
   try { head = b64json(parts[0]); claims = b64json(parts[1]); } catch (e) {}
   if (parts.length !== 3 || !head || !claims || typeof head !== 'object' || typeof claims !== 'object') return 'the Access token is malformed';
   if (head.alg !== 'RS256' || typeof head.kid !== 'string') return 'the Access token is not RS256 with a key id';
-  const iss = ACCESS_ISS.exec(typeof claims.iss === 'string' ? claims.iss : '');
-  if (!iss) return 'the Access token names no Cloudflare Access team';
-  const pinned = typeof o.team === 'string' ? o.team.trim().toLowerCase().replace(/\.cloudflareaccess\.com$/, '') : '';
-  if (pinned && iss[1] !== pinned) return 'the Access token is from another team';
+  if (claims.iss !== 'https://' + team + '.cloudflareaccess.com') return 'the Access token is not from team ' + team;
   const now = Date.now() / 1000;
   if (typeof claims.exp !== 'number' || claims.exp <= now) return 'the Access token has expired';
   if (typeof claims.nbf === 'number' && claims.nbf > now + 60) return 'the Access token is not valid yet';
   const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
   if (!email || !emails.includes(email)) return (email || 'a token with no email') + ' is not in config runEmails';
-  const key = await accessKey(iss[1], head.kid);
+  const key = await accessKey(team, head.kid);
   if (!key) return 'no key to check the Access token against';
   let good = false;
   try {
@@ -171,7 +170,7 @@ async function accessRefusal(token, opts) {
   return good ? '' : 'the Access token has a bad signature';
 }
 
-// runRefusal(req, { emails, team? }) -> '' when this caller may run a snippet,
+// runRefusal(req, { emails, team }) -> '' when this caller may run a snippet,
 // else why not. Also what /api/config answers from, so a page that cannot run
 // shows no ▶. The connection is loopback or tailnet either way; one that
 // Cloudflare forwarded must also carry a token accessRefusal takes.

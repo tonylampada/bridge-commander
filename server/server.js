@@ -231,8 +231,9 @@ function userConfig() {
   return out;
 }
 // Who may ▶ run through the public address (server/run.js): config.json
-//   "runEmails": ["you@example.com"]   the Cloudflare Access logins that may; absent = nobody
-//   "runTeam": "myteam"                optional: only tokens from <myteam>.cloudflareaccess.com
+//   "runEmails": ["you@example.com"]   the Cloudflare Access logins that may
+//   "runTeam": "myteam"                the team that signs them: <myteam>.cloudflareaccess.com
+// Either one missing = nobody.
 function runAccess() {
   const c = readConfig();
   return { emails: c.runEmails, team: c.runTeam };
@@ -4829,7 +4830,7 @@ const server = http.createServer(async (req, res) => {
     if (route === 'GET /api/board') return sendJson(res, 200, publicBoard(url.searchParams.get('user') || 'user'));
     // `run: false` is per REQUEST, not config: the page asking could not use ▶
     // (server/run.js) — it came through the public address as someone config
-    // runEmails does not name — so it shows no button. Absent everywhere else:
+    // runEmails + runTeam do not let in — so it shows no button. Absent everywhere else:
     // the answer is what it always was.
     if (route === 'GET /api/config') return sendJson(res, 200, Object.assign(userConfig(), await runRefusal(req, runAccess()) ? { run: false } : {}));
     // ----- the TTS engine, on the board's own origin -----
