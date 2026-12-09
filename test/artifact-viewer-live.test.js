@@ -24,7 +24,7 @@ function fakeNode() {
     get(t, k) {
       if (k in t) return t[k];
       if (typeof k !== 'string') return undefined;
-      return (t[k] = /^(on|append|remove|add|focus|scroll|load|pause|play|insert|set|get|blur|click)/.test(k)
+      return (t[k] = /^(on|append|remove|replace|add|focus|scroll|load|pause|play|insert|set|get|blur|click)/.test(k)
         ? () => fakeNode() : fakeNode());
     },
     set(t, k, v) { t[k] = v; return true; },

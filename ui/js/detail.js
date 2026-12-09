@@ -308,7 +308,7 @@ const avVideoWrap = document.getElementById('av-video-wrap');
 const avVideo = document.getElementById('av-video');
 const avAudioWrap = document.getElementById('av-audio-wrap');
 const avAudio = document.getElementById('av-audio');
-const avFrame = document.getElementById('av-frame');
+let avFrame = document.getElementById('av-frame'); // replaced on every open — see avReset
 const avPdf = document.getElementById('av-pdf');
 const avExpand = document.getElementById('av-expand');
 const avDownload = document.getElementById('av-download');
@@ -333,8 +333,18 @@ function avReset(name, uri) {
   avAudio.pause();
   avAudio.removeAttribute('src');
   avAudio.load(); // actually drop the previous stream (removeAttribute alone doesn't)
-  avFrame.hidden = true;
-  avFrame.removeAttribute('src'); // drop the previous page so it can't linger
+  // A fresh iframe for every open, never a second navigation of the old one.
+  // Navigating a frame that already holds a page adds an entry to the board's
+  // session history — so Back (the edge swipe, on a phone) walks the viewer
+  // through the pages it showed before, under the title of the one just opened —
+  // and leaves it to the browser to swap one document for the next in place.
+  // A frame's first load adds no entry, and removing the frame takes its page,
+  // its history entries and whatever it was still playing with it.
+  const frame = document.createElement('iframe');
+  frame.id = avFrame.id;
+  frame.hidden = true;
+  avFrame.replaceWith(frame);
+  avFrame = frame;
   avPdf.hidden = true;
   avPdf.textContent = '';
   pdfRun++; // a pdf.js render still in flight stops at its next page
