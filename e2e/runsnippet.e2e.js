@@ -143,7 +143,7 @@ async function publicScenario(browser, s) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: 'echo hi' }),
     }).then(async (x) => ({ status: x.status, body: await x.json() })));
     assert.strictEqual(r.status, 403);
-    assert.match(r.body.error, /tailnet-only/);
+    assert.match(r.body.error, /public address refused/);
   });
   await ctx.close();
 }

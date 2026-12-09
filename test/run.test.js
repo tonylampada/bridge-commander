@@ -5,10 +5,12 @@
 // gets refused.
 const test = require('node:test');
 const assert = require('node:assert');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { startServer, sleep } = require('./helper');
-const { originAllowed, tailnetAddress, viaTunnel } = require('../server/run.js');
+const { originAllowed, tailnetAddress, viaTunnel, accessRefusal } = require('../server/run.js');
 
 // A page of the board itself: Origin names the very address it posts to.
 function run(s, command, headers) {
@@ -89,8 +91,44 @@ test('on the tailnet, only a page of this board gets a shell', async () => {
   } finally { await s.stop(); }
 });
 
-test('tailnet only: a request that came through the public tunnel is refused, whatever else it says', async () => {
-  const s = await startServer();
+// ---------- through the public address (Cloudflare Access) ----------
+// A stand-in for the team: an RSA key, its public half served the way
+// https://<team>.cloudflareaccess.com/cdn-cgi/access/certs serves it, and
+// tokens signed the way Access signs them.
+const PUBLIC_URL = 'https://bc.example.com';
+const TEAM = 'https://myteam.cloudflareaccess.com';
+function accessTeam(kid) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const team = { kid: kid || 'key-1', hits: 0 };
+  team.token = (claims, key) => {
+    const body = b64({ alg: 'RS256', typ: 'JWT', kid: team.kid }) + '.' + b64(Object.assign(
+      { iss: TEAM, aud: ['app'], email: 'captain@example.com', exp: Math.floor(Date.now() / 1000) + 600 }, claims));
+    return body + '.' + crypto.sign('RSA-SHA256', Buffer.from(body), key || privateKey).toString('base64url');
+  };
+  team.server = http.createServer((req, res) => {
+    team.hits++;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ keys: [Object.assign(publicKey.export({ format: 'jwk' }), { kid: team.kid, alg: 'RS256', use: 'sig' })] }));
+  });
+  team.listen = () => new Promise((r) => team.server.listen(0, '127.0.0.1', () => {
+    team.url = 'http://127.0.0.1:' + team.server.address().port + '/cdn-cgi/access/certs';
+    r(team);
+  }));
+  team.close = () => new Promise((r) => team.server.close(r));
+  return team;
+}
+const config = (c) => (dir) => {
+  fs.mkdirSync(path.join(dir, '.bridge-commander'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.bridge-commander', 'config.json'), JSON.stringify(c));
+};
+// what a page at the public address sends, after Cloudflare has stamped it
+const tunnel = (token, more) => Object.assign({ 'Content-Type': 'application/json', Origin: PUBLIC_URL, 'Cf-Ray': '8f1e2d3c4b5a6978-GRU',
+  'Cf-Connecting-IP': '203.0.113.7' }, token == null ? {} : { 'Cf-Access-Jwt-Assertion': token }, more);
+
+test('through the public address: no runEmails, no shell — whatever the request says', async () => {
+  const team = await accessTeam().listen();
+  const s = await startServer({ env: { BC_ACCESS_CERTS_URL: team.url }, seed: config({ publicUrl: PUBLIC_URL, runTeam: 'myteam' }) });
   try {
     const marker = path.join(s.dir, 'ran');
     const cmd = 'touch ' + JSON.stringify(marker);
@@ -98,13 +136,15 @@ test('tailnet only: a request that came through the public tunnel is refused, wh
     // stamps on everything it forwards. The connector runs on this machine, so
     // the socket says loopback; the headers are the only tell.
     for (const [name, value] of [
-      ['Cf-Connecting-IP', '203.0.113.7'], ['Cf-Access-Jwt-Assertion', 'eyJhbGciOi.e30.sig'], ['Cf-Ray', '8f1e2d3c4b5a6978-GRU'],
+      ['Cf-Connecting-IP', '203.0.113.7'], ['Cf-Access-Jwt-Assertion', team.token()], ['Cf-Ray', '8f1e2d3c4b5a6978-GRU'],
     ]) {
       const r = await run(s, cmd, { 'Content-Type': 'application/json', Origin: s.base, [name]: value });
       assert.strictEqual(r.status, 403, name);
-      assert.match(r.body.error, /tailnet-only.*public address/, name);
+      assert.match(r.body.error, /public address refused.*runEmails is empty/, name);
     }
+    assert.strictEqual((await run(s, cmd, tunnel(team.token()))).status, 403, 'a real token for nobody on a list');
     assert.strictEqual(fs.existsSync(marker), false, 'nothing ran');
+    assert.strictEqual(team.hits, 0, 'and nobody went looking for keys');
     // the same request without them is the captain on the tailnet
     assert.strictEqual((await run(s, cmd)).body.ok, true);
     assert.strictEqual(fs.existsSync(marker), true);
@@ -113,7 +153,99 @@ test('tailnet only: a request that came through the public tunnel is refused, wh
     const cfg = (h) => fetch(s.base + '/api/config', { headers: h || {} }).then((r) => r.json());
     assert.ok(!('run' in await cfg()), 'on the tailnet the answer is what it always was');
     assert.strictEqual((await cfg({ 'Cf-Ray': '8f1e2d3c4b5a6978-GRU' })).run, false);
-  } finally { await s.stop(); }
+    assert.strictEqual((await cfg(tunnel(team.token()))).run, false);
+  } finally { await s.stop(); await team.close(); }
+});
+
+test('through the public address: the Access token of an email in runEmails runs', async () => {
+  const team = await accessTeam().listen();
+  const s = await startServer({ env: { BC_ACCESS_CERTS_URL: team.url },
+    seed: config({ publicUrl: PUBLIC_URL, runTeam: 'myteam', runEmails: ['someone@example.com', 'Captain@Example.com'] }) });
+  try {
+    const marker = path.join(s.dir, 'ran');
+    const cmd = 'touch ' + JSON.stringify(marker);
+    const cfg = (h) => fetch(s.base + '/api/config', { headers: h }).then((r) => r.json());
+    const refused = async (headers, why, what) => {
+      const r = await run(s, cmd, headers);
+      assert.strictEqual(r.status, 403, what);
+      assert.match(r.body.error, why, what);
+      assert.strictEqual((await cfg(headers)).run, false, what + ': and the page shows no ▶');
+    };
+    const stranger = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+    const good = team.token();
+    const [h, p, sig] = good.split('.');
+    const claims = (c) => Buffer.from(JSON.stringify(Object.assign(JSON.parse(Buffer.from(p, 'base64url')), c))).toString('base64url');
+
+    await refused(tunnel(null), /no Cloudflare Access token/, 'no token');
+    await refused(tunnel('eyJhbGciOi.e30.sig'), /malformed/, 'not a token');
+    await refused(tunnel(team.token({}, stranger)), /bad signature/, 'signed by somebody else');
+    await refused(tunnel(h + '.' + claims({ exp: Math.floor(Date.now() / 1000) + 9999 }) + '.' + sig), /bad signature/, 'claims edited after signing');
+    await refused(tunnel(team.token({ exp: Math.floor(Date.now() / 1000) - 5 })), /expired/, 'expired');
+    await refused(tunnel(team.token({ exp: undefined })), /expired/, 'no exp at all');
+    await refused(tunnel(team.token({ email: 'other@example.com' })), /other@example\.com is not in config runEmails/, 'another login');
+    await refused(tunnel(team.token({ email: undefined, common_name: 'svc' })), /not in config runEmails/, 'a service token');
+    await refused(tunnel(team.token({ iss: 'https://evil.example' })), /not from team myteam/, 'issued elsewhere');
+    await refused(tunnel(team.token({ iss: 'https://theirs.cloudflareaccess.com' })), /not from team myteam/, "somebody else's Access team");
+    await refused(tunnel(team.token({ iss: undefined })), /not from team myteam/, 'no issuer');
+    await refused(tunnel(Buffer.from('{"alg":"none"}').toString('base64url') + '.' + p + '.'), /RS256/, 'alg none');
+    assert.strictEqual(fs.existsSync(marker), false, 'none of them ran anything');
+
+    // the captain's own token — but the page must be the public one
+    for (const origin of ['https://evil.example', s.base, 'null']) {
+      const r = await run(s, cmd, tunnel(good, { Origin: origin }));
+      assert.strictEqual(r.status, 403, String(origin));
+      assert.match(r.body.error, /page of this board/);
+    }
+    assert.strictEqual(fs.existsSync(marker), false);
+
+    const hits = team.hits;
+    const r = await run(s, cmd, tunnel(good));
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.ok, true);
+    assert.strictEqual(fs.existsSync(marker), true, 'it ran');
+    assert.ok(!('run' in await cfg(tunnel(good))), 'and /api/config offers ▶ to that page');
+    assert.strictEqual(team.hits, hits, 'the keys were fetched once and kept');
+    assert.strictEqual(hits, 1);
+  } finally { await s.stop(); await team.close(); }
+});
+
+test('through the public address: no runTeam, no shell — a team must be named for its signature to count', async () => {
+  const team = await accessTeam().listen();
+  const s = await startServer({ env: { BC_ACCESS_CERTS_URL: team.url },
+    seed: config({ publicUrl: PUBLIC_URL, runEmails: ['captain@example.com'] }) });
+  try {
+    const marker = path.join(s.dir, 'ran');
+    const r = await run(s, 'touch ' + JSON.stringify(marker), tunnel(team.token()));
+    assert.strictEqual(r.status, 403);
+    assert.match(r.body.error, /public address refused.*runTeam is unset/);
+    assert.strictEqual(fs.existsSync(marker), false, 'nothing ran');
+    assert.strictEqual(team.hits, 0, 'and nobody went looking for keys');
+    const cfg = await fetch(s.base + '/api/config', { headers: tunnel(team.token()) }).then((x) => x.json());
+    assert.strictEqual(cfg.run, false);
+  } finally { await s.stop(); await team.close(); }
+});
+
+test('accessRefusal: only the team config runTeam names, however it is spelled', async () => {
+  const team = await accessTeam().listen();
+  process.env.BC_ACCESS_CERTS_URL = team.url;
+  try {
+    const emails = ['captain@example.com'];
+    assert.strictEqual(await accessRefusal(team.token(), { emails, team: 'myteam' }), '');
+    assert.strictEqual(await accessRefusal(team.token(), { emails, team: 'MyTeam.cloudflareaccess.com' }), '');
+    assert.strictEqual(await accessRefusal(team.token(), { emails, team: 'https://myteam.cloudflareaccess.com/' }), '');
+    assert.match(await accessRefusal(team.token(), { emails, team: 'theirs' }), /not from team theirs/);
+    for (const unset of [undefined, '', '  ', 7, null]) {
+      assert.match(await accessRefusal(team.token(), { emails, team: unset }), /runTeam is unset/, String(unset));
+    }
+    // a name that could send the key fetch somewhere else is no team at all
+    for (const bad of ['evil.example/x', 'a.b', 'evil.example#', '-x', 'my team']) {
+      assert.match(await accessRefusal(team.token(), { emails, team: bad }), /not a Cloudflare Access team name/, bad);
+    }
+    assert.match(await accessRefusal(team.token(), { emails: [], team: 'myteam' }), /runEmails is empty/);
+    // a key id the team does not publish: nothing to check against
+    const other = accessTeam('key-2');
+    assert.match(await accessRefusal(other.token(), { emails, team: 'myteam' }), /no key/);
+  } finally { delete process.env.BC_ACCESS_CERTS_URL; await team.close(); }
 });
 
 test('tailnetAddress: loopback and the ranges Tailscale hands out, nothing else', () => {
@@ -158,4 +290,15 @@ test('originAllowed: the very host:port it was sent to, on a name nobody can reb
   // a public name is never a page that may run, even when it IS the board's
   no('https://board.example.com', 'board.example.com');
   no('https://board.example.com', '127.0.0.1:4780');
+
+  // through the tunnel: publicUrl's origin and no other, whatever Host says
+  const pub = (origin, publicUrl) => originAllowed(origin, '127.0.0.1:4780', publicUrl);
+  assert.strictEqual(pub('https://board.example.com', 'https://board.example.com'), true);
+  assert.strictEqual(pub('https://board.example.com', 'https://board.example.com/'), true);
+  assert.strictEqual(pub('http://board.example.com', 'https://board.example.com'), false);
+  assert.strictEqual(pub('https://board.example.com:8443', 'https://board.example.com'), false);
+  assert.strictEqual(pub('https://evil.example', 'https://board.example.com'), false);
+  assert.strictEqual(pub('http://127.0.0.1:4780', 'https://board.example.com'), false, 'not even the tailnet page');
+  assert.strictEqual(pub('https://board.example.com', ''), false, 'no publicUrl configured: no page is the public one');
+  assert.strictEqual(pub(undefined, 'https://board.example.com'), false);
 });

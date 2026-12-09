@@ -102,8 +102,9 @@ async function runNow(cmd) {
   repaint(cmd);
 }
 
-// ▶ is tailnet-only (server/run.js): a page reached through the board's public
-// address would only ever get a 403, so it gets no button. The server says
+// ▶ is for the tailnet, and for the logins config runEmails names
+// (server/run.js): anyone else reaching the board through its public address
+// would only ever get a 403, so they get no button. The server says
 // which this page is, per request, in /api/config's `run`. Blocks drawn before
 // the answer lands have their button taken back.
 let blocked = false;
