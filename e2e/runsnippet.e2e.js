@@ -123,6 +123,31 @@ async function scenario(browser, s, label, contextOpts) {
   await ctx.close();
 }
 
+// The same board reached through its public address: Cloudflare stamps every
+// request it forwards, the server answers `run: false` in /api/config, and the
+// page shows no ▶ — the copy button is all a snippet gets.
+async function publicScenario(browser, s) {
+  const ctx = await browser.newContext({ extraHTTPHeaders: { 'Cf-Ray': '8f1e2d3c4b5a6978-GRU' } });
+  const page = await ctx.newPage();
+  await page.goto(s.base + '/');
+  const blocks = page.locator('#chat-feed .msg.agent .codewrap');
+  await blocks.first().waitFor({ state: 'visible', timeout: 15000 });
+  await step('public address: no ▶ anywhere, copy stays', async () => {
+    await page.waitForFunction(() => !document.querySelector('.run-btn'), null, { timeout: 5000 });
+    assert.strictEqual(await page.locator('.run-btn').count(), 0);
+    assert.strictEqual(await page.locator('.codewrap.runnable').count(), 0);
+    assert.strictEqual(await blocks.locator('.copy-btn').count(), 3);
+  });
+  await step('public address: the route refuses even a hand-made request from the page', async () => {
+    const r = await page.evaluate(() => fetch('/api/run', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: 'echo hi' }),
+    }).then(async (x) => ({ status: x.status, body: await x.json() })));
+    assert.strictEqual(r.status, 403);
+    assert.match(r.body.error, /tailnet-only/);
+  });
+  await ctx.close();
+}
+
 (async () => {
   const { chromium, devices } = loadPlaywright();
   const s = await startServerWithLieutenant();
@@ -133,6 +158,7 @@ async function scenario(browser, s, label, contextOpts) {
     browser = await chromium.launch();
     await scenario(browser, s, 'desktop', { viewport: { width: 1280, height: 800 } });
     await scenario(browser, s, 'phone', devices['iPhone 13']);
+    await publicScenario(browser, s);
     console.log('\n' + passed + ' steps passed');
   } catch (e) {
     console.error(e && e.stack ? e.stack : e);

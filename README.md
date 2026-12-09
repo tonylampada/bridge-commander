@@ -251,11 +251,13 @@ the board, including starting workers (running code):
   kept alongside. The mesh is your only auth boundary.
 - **Never bind `0.0.0.0`.**
 
-▶ run is a shell, so that one route also checks the page asking: the request's `Origin` must be
-the address it was sent to (an IP, the machine's name, a `.ts.net` name) or the configured
-`publicUrl`. A site you happen to have open cannot post to it. That narrows who can ask from a
-browser; it does not replace the boundary above — anything that can reach the port can still
-claim an origin.
+▶ run is a shell, so that one route asks for more than reaching the port. It is **tailnet-only**:
+the connection must come from loopback or a Tailscale address, and a request that arrived
+through the public address (`publicUrl` — it carries Cloudflare's `Cf-Ray` / `Cf-Connecting-IP` /
+`Cf-Access-Jwt-Assertion` headers) is refused with a 403 whatever login sits in front of it. The
+board opened from that address shows no ▶ at all. On top of that the request's `Origin` must be
+the address it was sent to (an IP, the machine's name, a `.ts.net` name), so a site you happen
+to have open cannot post to it — that part is CSRF protection, not auth.
 
 How it works inside: [ARCHITECTURE.md](ARCHITECTURE.md). The conceptual API
 ([docs/api/overview.md](docs/api/overview.md)) is the spec the implementation follows.

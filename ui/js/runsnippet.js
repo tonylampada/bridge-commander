@@ -102,11 +102,26 @@ async function runNow(cmd) {
   repaint(cmd);
 }
 
+// ▶ is tailnet-only (server/run.js): a page reached through the board's public
+// address would only ever get a 403, so it gets no button. The server says
+// which this page is, per request, in /api/config's `run`. Blocks drawn before
+// the answer lands have their button taken back.
+let blocked = false;
+api.config().then((cfg) => {
+  if (!cfg || cfg.run !== false) return;
+  blocked = true;
+  for (const wrap of document.querySelectorAll('.codewrap.runnable')) {
+    wrap.classList.remove('runnable');
+    for (const el of wrap.querySelectorAll('.run-btn, .run-out')) el.remove();
+    delete wrap.runCmd;
+  }
+}, () => {}); // no answer: leave the button, the server refuses on its own
+
 // mdEnhance's onCode hook (ui/js/md.js): called once per code block, when its
 // wrapper is first built and BEFORE highlight.js runs — hljs writes the language
 // it guessed back onto the class, and a guess must not decide what gets a ▶.
 export function addRunButton(wrap, code) {
-  const cmd = runnableSnippet(code.className, code.textContent);
+  const cmd = blocked ? '' : runnableSnippet(code.className, code.textContent);
   if (!cmd) return;
   wrap.runCmd = cmd;
   wrap.classList.add('runnable'); // buttons move under the code: nothing covers what is about to run

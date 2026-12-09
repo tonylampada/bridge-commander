@@ -6,7 +6,7 @@
 // run (`gh pr merge …`). This is the door that saves him the trip to a
 // terminal — so it is the captain's door only: nothing on the board calls it on
 // its own, and the route refuses anything that is not a page of THIS board
-// asking (originAllowed below).
+// asking (originAllowed) from the tailnet (runRefusal).
 //
 // Deliberately not a terminal: no stdin, no tty, no streaming. `bash -lc`, a
 // timeout that kills the whole process group, the tail of stdout+stderr.
@@ -41,18 +41,48 @@ function unforgeableHost(hostname) {
 // address. A browser names the page it posts from in Origin and a page cannot
 // forge it, so:
 //   - no Origin, or one that does not parse → no (browsers always send it on a POST)
-//   - Origin is the board's configured publicUrl → yes (the https address,
-//     where a proxy in front may have rewritten Host)
 //   - otherwise Origin must be the very host:port the request was sent to, and
 //     that name must be one a rebinding attack cannot wear
-function originAllowed(origin, host, publicUrl) {
+// This is CSRF protection and nothing more. WHO may ask at all is runRefusal.
+function originAllowed(origin, host) {
   let o;
   try { o = new URL(String(origin || '')); } catch (e) { return false; }
   if (o.protocol !== 'http:' && o.protocol !== 'https:') return false;
-  if (publicUrl) {
-    try { if (new URL(publicUrl).origin === o.origin) return true; } catch (e) {}
-  }
   return !!host && o.host === String(host).toLowerCase() && unforgeableHost(o.hostname);
 }
 
-module.exports = { runSnippet, originAllowed, RUN_TIMEOUT_MS, RUN_COMMAND_MAX };
+// ---------- tailnet only ----------
+// The board may also be published on a public https name behind a login proxy
+// (config publicUrl — Cloudflare Access in front of a tunnel). That login is
+// good enough for the board and not for a shell, so ▶ stops at the tailnet.
+// Two checks, because the tunnel's connector runs on this machine and its
+// requests arrive from loopback like the captain's own:
+
+// Headers Cloudflare puts on everything it forwards.
+const TUNNEL_HEADERS = ['cf-connecting-ip', 'cf-access-jwt-assertion', 'cf-ray'];
+function viaTunnel(headers) {
+  return TUNNEL_HEADERS.some((h) => headers && headers[h] != null);
+}
+
+// Loopback, or an address Tailscale hands out: 100.64.0.0/10 and
+// fd7a:115c:a1e0::/48. Takes a socket's remoteAddress, IPv4-mapped form included.
+function tailnetAddress(addr) {
+  let a = String(addr || '').toLowerCase().replace(/%.*$/, '');
+  if (a.startsWith('::ffff:') && net.isIPv4(a.slice(7))) a = a.slice(7);
+  if (net.isIPv4(a)) {
+    const p = a.split('.').map(Number);
+    return p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+  }
+  return net.isIPv6(a) && (a === '::1' || a.startsWith('fd7a:115c:a1e0:'));
+}
+
+// runRefusal(req) -> '' when this caller may run a snippet, else why not. Also
+// what /api/config answers from, so a page that cannot run shows no ▶.
+function runRefusal(req) {
+  if (viaTunnel(req.headers)) return 'run is tailnet-only: this request came through the public address';
+  const addr = req.socket && req.socket.remoteAddress;
+  if (!tailnetAddress(addr)) return 'run is tailnet-only: ' + (addr || 'this address') + ' is neither loopback nor a tailnet address';
+  return '';
+}
+
+module.exports = { runSnippet, originAllowed, runRefusal, viaTunnel, tailnetAddress, RUN_TIMEOUT_MS, RUN_COMMAND_MAX };
