@@ -7,10 +7,11 @@
 //
 // Rendering is a two-step contract: insert md(src) as innerHTML, then call
 // mdEnhance(container) on the surrounding element. The enhance pass adds copy
-// buttons to code blocks (and whatever the caller's onCode adds beside them), lazy-loads highlight.js for syntax color, and
-// lazy-loads mermaid to swap ```mermaid fences for inline diagrams (click =
-// fullscreen). Each enhancement is per-node guarded, so calling mdEnhance
-// again after a re-render is cheap and idempotent.
+// buttons to code blocks (and whatever the caller's onCode adds beside them),
+// lazy-loads highlight.js for syntax color, and lazy-loads mermaid to swap
+// ```mermaid fences for inline diagrams (click = fullscreen). Each enhancement
+// is per-node guarded, so calling mdEnhance again after a re-render is cheap
+// and idempotent.
 import { esc } from './util.js';
 
 // Where an <img> in board markdown actually points. Markdown has no base of its
