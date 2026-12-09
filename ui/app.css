@@ -1541,8 +1541,21 @@ a.a-uri { color: var(--accent); }
 
 /* ---------- mobile ---------- */
 @media (max-width: 760px) {
-  /* the notch: pad the header top by the safe-area inset so controls clear it */
-  #topbar { height: auto; min-height: 46px; padding: calc(env(safe-area-inset-top)) 10px 0; gap: 6px; }
+  /* the notch: pad the header top by the safe-area inset so controls clear it.
+     iOS 26+ blurs page content that sits under the status bar (the "scroll edge
+     effect"), and a header in normal flow is page content. Stuck to the top edge
+     with ONE opaque colour, WebKit reads it as a viewport-constrained header and
+     extends that colour into the status bar instead of blurring the title and
+     icons. The desktop gradient has no single colour to extend, so it stays there. */
+  #topbar {
+    position: sticky; top: 0; background: var(--bg2);
+    height: auto; min-height: 46px; padding: calc(env(safe-area-inset-top)) 10px 0; gap: 6px;
+  }
+  /* The home-screen app blurs ~20px past the inset anyway (WebKit bug 301994),
+     so the controls start below that band. */
+  @media (display-mode: standalone) {
+    #topbar { padding-top: calc(env(safe-area-inset-top) + 22px); }
+  }
   #b-subtitle { display: none; }
   /* the title yields to the controls and trims with an ellipsis — never overlapped.
      The status dot's state moves into its underline (green/yellow/red), so the
