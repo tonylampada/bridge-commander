@@ -159,3 +159,8 @@ nvidia-smi` prints your card):
      reply is spoken back. Hang up.
    - ⚙️ → 📲: turn push on, press **test** — the notification arrives with the board closed.
      iPhone: open the board from its home-screen icon first.
+
+## iPhone app
+
+`ios/` holds a native push-to-talk client (BC Voice) over the same STT, chat and TTS routes,
+working with the screen locked. Setup and signing: [`ios/README.md`](../ios/README.md).
