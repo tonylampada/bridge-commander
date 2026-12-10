@@ -74,12 +74,6 @@ input, textarea, select { font: inherit; color: var(--text); }
   padding: env(safe-area-inset-top) 14px 0; border-bottom: 1px solid var(--line);
   position: sticky; top: 0; background: var(--bg2);
 }
-/* The home-screen app blurs ~20px past the status bar anyway (WebKit bug 301994),
-   so the controls start below that band. iPadOS reports no inset for its status
-   bar / window controls, hence the 24px floor. */
-@media (display-mode: standalone) {
-  #topbar { padding-top: calc(max(env(safe-area-inset-top), 24px) + 22px); }
-}
 #topbar h1 { font-size: 15px; font-weight: 650; letter-spacing: .4px; white-space: nowrap; }
 #b-subtitle { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
 #filter-wrap { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
@@ -2072,3 +2066,11 @@ body.call-minimized #detail { top: var(--callbar-bottom, 0); }
 .call-view.docked { position: absolute; inset: 0; z-index: 4; padding: 14px 16px 22px; }
 .call-view.docked .call-who { margin-top: 2vh; }
 .call-view.docked .call-avatar { width: 108px; height: 108px; }
+
+/* The home-screen app blurs ~20px past the status bar anyway (WebKit bug 301994),
+   so the controls start below that band. iPadOS reports no inset for its status
+   bar / window controls, hence the 24px floor. Last in the file so it
+   wins over the mobile #topbar padding. */
+@media (display-mode: standalone) {
+  #topbar { padding-top: calc(max(env(safe-area-inset-top), 24px) + 22px); }
+}
