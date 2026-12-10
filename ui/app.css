@@ -66,18 +66,13 @@ input, textarea, select { font: inherit; color: var(--text); }
 *::-webkit-scrollbar-track { background: transparent; }
 
 /* ---------- header ---------- */
+/* Stuck to the top with ONE opaque colour and padded by the safe-area inset at
+   every width: iOS 26 blurs a header in normal flow, or a gradient one, under the
+   status bar — the iPad gets this layout, not the mobile one. */
 #topbar {
-  display: flex; align-items: center; gap: 10px; flex: none; height: 50px;
-  padding: 0 14px; border-bottom: 1px solid var(--line);
-  background: linear-gradient(180deg, var(--bg2), var(--bg));
-}
-/* A touch screen too wide for the mobile layout (iPad) still gets iOS's blur under
-   the status bar: same fix as mobile below — stuck, one opaque colour, inset-padded. */
-@media (hover: none) and (min-width: 761px) {
-  #topbar {
-    position: sticky; top: 0; background: var(--bg2);
-    height: auto; min-height: 50px; padding-top: env(safe-area-inset-top);
-  }
+  display: flex; align-items: center; gap: 10px; flex: none; min-height: 50px;
+  padding: env(safe-area-inset-top) 14px 0; border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; background: var(--bg2);
 }
 #topbar h1 { font-size: 15px; font-weight: 650; letter-spacing: .4px; white-space: nowrap; }
 #b-subtitle { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
