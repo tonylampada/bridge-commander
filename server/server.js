@@ -1690,11 +1690,18 @@ function readAttachmentMeta(id) {
 // Persist an uploaded file + sidecar; returns the public meta. `data` is the
 // decoded Buffer (size already enforced by the caller).
 // The Content-Type an attachment is served with: what was uploaded, except a
-// `.pdf` that arrived untyped — served as octet-stream it downloads instead of
-// opening in the viewer.
+// file that arrived untyped and whose extension says what it is — served as
+// octet-stream a pdf or a page downloads instead of opening in the viewer, and
+// iOS will not play audio it cannot type.
+const UNTYPED_MIME = {
+  pdf: 'application/pdf', html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8',
+  mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+};
 function attachmentMime(meta) {
   const m = meta.mime || '';
-  if ((!m || m === 'application/octet-stream') && /\.pdf$/i.test(meta.name || '')) return 'application/pdf';
+  const ext = (/\.([a-z0-9]+)$/i.exec(meta.name || '') || [])[1];
+  if ((!m || m === 'application/octet-stream') && ext && UNTYPED_MIME[ext.toLowerCase()]) return UNTYPED_MIME[ext.toLowerCase()];
   return m || 'application/octet-stream';
 }
 function storeAttachment(name, mime, data) {

@@ -95,6 +95,16 @@ export function fmtSize(n) {
   return (n / (1024 * 1024)).toFixed(n < 10485760 ? 1 : 0) + ' MB';
 }
 export function isImageMime(m) { return /^image\//.test(String(m || '')); }
+// 'audio' | 'video' | '' — what player a file gets, by mime first, then by the
+// name's extension. A .webm plays in <video> whether or not it has a picture.
+export function mediaKind(mime, name) {
+  const m = /^(audio|video)\//.exec(String(mime || ''));
+  if (m) return m[1];
+  const n = String(name || '').split(/[?#]/)[0];
+  if (/\.(mp3|wav|ogg|oga|m4a|aac|opus|flac)$/i.test(n)) return 'audio';
+  if (/\.(mp4|webm|mov|m4v)$/i.test(n)) return 'video';
+  return '';
+}
 
 // last path segment of a uri/path (query/hash stripped) — the artifact display name
 export function uriBasename(uri) {

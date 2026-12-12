@@ -65,3 +65,10 @@ test('pdf: native viewer in an iframe, pdf.js (vendored, no CDN) on iOS', () => 
   const vendor = path.join(__dirname, '..', 'ui', 'vendor', 'pdfjs');
   for (const f of ['pdf.min.js', 'pdf.worker.min.js']) assert.ok(fs.existsSync(path.join(vendor, f)), f + ' vendored');
 });
+
+test('openAttachment renders an html attachment in the frame, by mime, name and served Content-Type', () => {
+  assert.match(src, /isHtmlMime\(mime\) \|\| \(!mime && HTML_EXT\.test\(name\)\)\) return showHtml\(\)/);
+  assert.match(src, /isHtmlMime\(ct\)\) return showHtml\(\)/);
+  // before the text preview, which would otherwise show the page's source
+  assert.ok(src.indexOf('return showHtml();') < src.indexOf('TEXTY_MIME.test(mime)'));
+});
