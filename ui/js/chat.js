@@ -723,11 +723,14 @@ if (callBtn) mountCallButton(callBtn, currentLieutenant);
 mountPageButton(document.getElementById('chat-page'), currentLieutenant);
 // The microphone, if the board has an engine behind /api/stt. mic.js mounts
 // nothing when it does not — a board with no stt block is byte-for-byte the
-// composer it was before this feature existed.
+// composer it was before this feature existed. While he dictates, its view
+// covers this panel; ↑ there is this composer's own send().
 api.config().then((cfg) => mountMic({
   form: composerEl,
   input: inputEl,
   errEl: document.getElementById('chat-mic-err'),
+  panel: document.getElementById('chat'),
+  onSend: send,
   stt: !!(cfg && cfg.stt),
 }), () => {});
 // paste: files become attachments, text is inserted by us (composerpaste.js)
@@ -735,7 +738,8 @@ inputEl.addEventListener('paste', (e) => {
   composerPaste(e, { input: inputEl, doc: document, addFiles: addPendingFiles });
 });
 
-function autoGrow(t) { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 132) + 'px'; }
+// 200: app.css `.composer textarea` max-height — six lines of the editing size.
+function autoGrow(t) { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; }
 
 // ---------- file context (four-handed editing) ----------
 // While a file screen is open, EVERY message the captain sends carries which

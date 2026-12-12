@@ -7,7 +7,7 @@ Everything here is optional. A board with none of it configured works the same, 
 | Feature | What you get | Needs |
 |---|---|---|
 | **TTS** | 🔊 on lieutenant messages; new messages spoken aloud | a TTS engine ([voxbench](https://github.com/tonylampada/voxbench)) + `tts` config + a voice picked |
-| **Dictation** | 🎤 in the chat composer | an STT engine ([whisper_server](https://github.com/tonylampada/whisper_server)) + `stt` config + **https** |
+| **Dictation** | 🎤 in the chat composer: the chat panel shows the words as you speak, then send or edit | an STT engine ([whisper_server](https://github.com/tonylampada/whisper_server)) + `stt` config + **https** |
 | **Call mode** | 📞 in a lieutenant's chat header: hands-free voice call | **both** TTS and STT + **https** |
 | **Push** | board events and chat on your phone's lock screen | **https** only — no engine, no config (see the README) |
 
@@ -86,6 +86,23 @@ is the auth boundary:
   `host`).
 - **Never `0.0.0.0`.** voxbench and whisper_server refuse it; don't route around that.
 
+## Dictating
+
+Tap 🎤 and the chat panel becomes the message: the composer's text with your words arriving
+live where the caret was (or over the selection), a waveform and a clock.
+
+| | Key | |
+|---|---|---|
+| **↑ send** | `Enter` | sends the message as it now reads |
+| **■ edit** | | puts it in the composer, caret right after the new piece, keyboard up |
+| **✕** | `Esc` | discards the take; the composer is as you left it |
+
+- Dictate in pieces: each take is its own short recording, placed at the caret. Edit, move the
+  caret, tap 🎤 again.
+- The live text is a preview (the engine is asked about the audio so far every ~1.5 s). What is
+  sent or put in the composer is one transcription of the whole take, made when you end it.
+- If that last transcription fails, the view stays with the recording kept: ↑ or ■ tries again.
+
 ## Muting a call
 
 - Mic button beside hang-up (phone and docked desktop call), or `M` on a keyboard. Muted: mic
@@ -154,7 +171,7 @@ nvidia-smi` prints your card):
 
 5. **In the browser**
    - ⚙️ → voice: pick a voice, turn 🔊 on, press 🔊 on a lieutenant message — it speaks.
-   - 🎤 in the composer: say a sentence — it lands in the text box.
+   - 🎤 in the composer: say a sentence — it appears as you speak; ■ puts it in the text box.
    - 📞 in a lieutenant's chat header: say something ending in "câmbio" — the turn posts, the
      reply is spoken back. Hang up.
    - ⚙️ → 📲: turn push on, press **test** — the notification arrives with the board closed.

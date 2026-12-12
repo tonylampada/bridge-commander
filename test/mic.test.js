@@ -1,12 +1,13 @@
 'use strict';
-// ui/js/mic.js — the microphone on the chat composer. The button and the red
-// dot are a screenshot's problem; this is the part underneath: what gets posted,
-// what reaches the composer, and what is let go of afterwards.
+// ui/js/mic.js — the microphone on the chat composer, and the dictation view it
+// opens. How the view looks is a screenshot's problem; this is the part
+// underneath: which state a take is in, what is asked of the engine and when,
+// which answer is allowed to reach the composer, and what is let go of.
 //
-// mic.js imports NOTHING and takes its elements as arguments, which is why this
-// test can exist — the rest of chat.js pulls in half the board. What it touches
-// of the browser (getUserMedia, MediaRecorder, fetch) is stubbed below, so the
-// state machine is driven rather than read.
+// mic.js imports only callcore.js's pure functions and takes its elements as
+// arguments, which is why this test can exist — the rest of chat.js pulls in
+// half the board. What it touches of the browser (getUserMedia, AudioContext,
+// fetch) is stubbed below, so the state machine is driven rather than read.
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
@@ -14,53 +15,78 @@ const { pathToFileURL } = require('node:url');
 
 const MOD = pathToFileURL(path.join(__dirname, '..', 'ui', 'js', 'mic.js')).href;
 const tick = () => new Promise((r) => setTimeout(r, 0));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// until(cond): the engine is a promise and the live loop a timer, so "after the
+// next answer" is a condition to wait for, not a number of ticks to count.
+async function until(cond, what) {
+  for (let i = 0; i < 400; i++) { if (cond()) return; await wait(2); }
+  assert.fail('never happened: ' + (what || cond));
+}
 
 // ---- the page, as far as mic.js can tell -----------------------------------
 
 function el(tag) {
   const n = {
     tag, id: '', className: '', type: '', title: '', textContent: '', value: '',
-    hidden: true, children: [], listeners: {}, focused: 0, caret: null,
+    hidden: false, disabled: false, children: [], listeners: {}, attrs: {}, dataset: {}, style: {},
+    focused: 0, blurred: 0, caret: null, scrollTop: 0, scrollHeight: 0,
     insertBefore(child, before) {
       const i = n.children.indexOf(before);
       n.children.splice(i < 0 ? n.children.length : i, 0, child);
       return child;
     },
+    appendChild(child) { n.children.push(child); return child; },
+    setAttribute(k, v) { n.attrs[k] = String(v); },
     addEventListener(ev, fn) { (n.listeners[ev] ||= []).push(fn); },
     dispatchEvent(e) { for (const fn of n.listeners[e.type] || []) fn(e); return true; },
-    setSelectionRange(a, b) { n.caret = [a, b]; },
+    setSelectionRange(a, b) { n.caret = [a, b]; n.selectionStart = a; n.selectionEnd = b; },
     focus() { n.focused++; },
+    blur() { n.blurred++; },
   };
   return n;
 }
+function find(root, cls) {
+  if (String(root.className).split(' ').includes(cls)) return root;
+  for (const c of root.children) { const hit = find(c, cls); if (hit) return hit; }
+  return null;
+}
+
+const RATE = 16000;                  // the fake context's rate: one sample in, one sample out
+const FRAME = 1024;
+const WAV = (frames) => 44 + frames * FRAME * 2;
 
 let docKeys = [];
-let recorders = [];
+let contexts = [];
 let posted = [];
 let tracksStopped = 0;
 let gum = null;                      // what getUserMedia does this test
+let engine = null;                   // what the engine answers: (n, size) → text | Response-ish
 
-class FakeRecorder {
-  constructor(stream, opts) {
-    this.stream = stream; this.opts = opts; this.state = 'inactive';
-    recorders.push(this);
-  }
-  static isTypeSupported() { return true; }
-  start() { this.state = 'recording'; }
-  stop() {
-    this.state = 'inactive';
-    if (this.ondataavailable) this.ondataavailable({ data: new Blob(['AUDIO'], { type: 'audio/webm' }) });
-    if (this.onstop) this.onstop();
+class FakeContext {
+  constructor() { this.sampleRate = RATE; this.state = 'suspended'; this.destination = {}; this.closed = false; contexts.push(this); }
+  resume() { this.state = 'running'; return Promise.resolve(); }
+  close() { this.closed = true; this.state = 'closed'; return Promise.resolve(); }
+  createMediaStreamSource(stream) { return { stream, connect() {}, disconnect() {} }; }
+  createScriptProcessor(size) { this.proc = { size, onaudioprocess: null, connect() {}, disconnect() {} }; return this.proc; }
+  createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+}
+// n frames of sound at one level, as the processor would hand them over
+function feed(n, amp = 0.2, ctx = contexts[contexts.length - 1]) {
+  for (let i = 0; i < n; i++) {
+    if (!ctx.proc || !ctx.proc.onaudioprocess) return;
+    ctx.proc.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(FRAME).fill(amp) } });
   }
 }
 
 function fakeStream() {
-  return { getTracks: () => [{ stop() { tracksStopped++; } }] };
+  const track = { stop() { tracksStopped++; }, addEventListener(ev, fn) { if (ev === 'ended') track.ended = fn; } };
+  return { getTracks: () => [track], getAudioTracks: () => [track], track };
 }
 
 function fakePage() {
-  docKeys = []; recorders = []; posted = []; tracksStopped = 0;
+  docKeys = []; contexts = []; posted = []; tracksStopped = 0;
   gum = async () => fakeStream();
+  engine = () => 'olá capitão';
   global.document = {
     createElement: (tag) => el(tag),
     addEventListener(ev, fn) { if (ev === 'keydown') docKeys.push(fn); },
@@ -70,32 +96,157 @@ function fakePage() {
     value: { mediaDevices: { getUserMedia: (c) => gum(c) } },
   });
   global.isSecureContext = true;
-  global.MediaRecorder = FakeRecorder;
+  global.AudioContext = FakeContext;
+  delete global.webkitAudioContext;
   global.fetch = async (url, init) => {
-    posted.push({ url, init });
-    return { ok: true, status: 200, json: async () => ({ text: 'olá capitão' }) };
+    const file = init.body.get('file');
+    const p = { url, init, name: file.name, type: file.type, size: file.size, n: posted.length };
+    posted.push(p);
+    const a = await engine(p.n, p.size, p);
+    if (a && typeof a === 'object') return a;
+    return { ok: true, status: 200, json: async () => ({ text: a }) };
   };
 }
 
-function composer() {
+// The chat panel with its composer in it, and a mic mounted on it.
+async function page(over = {}) {
+  const { mountMic } = await import(MOD);
+  const panel = el('section');
   const form = el('form');
   const input = el('textarea');
   const errEl = el('div');
+  errEl.hidden = true;
   form.children.push(input);
-  return { form, input, errEl };
+  panel.children.push(form);
+  const sent = [];
+  const btn = mountMic({
+    form, input, errEl, panel, stt: true, partialMs: 4,
+    onSend: () => sent.push(input.value),
+    ...over,
+  });
+  const root = btn ? panel.children[panel.children.length - 1] : null;
+  const part = (cls) => find(root, cls);
+  return {
+    panel, form, input, errEl, btn, sent, root,
+    send: btn && part('dict-send'), stop: btn && part('dict-stop'), discard: btn && part('dict-discard'),
+    live: btn && part('dict-live'), before: btn && part('dict-before'), after: btn && part('dict-after'),
+    note: btn && part('dict-note'), hint: btn && part('dict-hint'),
+    // the whole message as the view shows it
+    shown: () => part('dict-before').textContent + part('dict-live').textContent + part('dict-after').textContent,
+    // he types: the box holds this, the caret (or selection) is here
+    type(value, start = value.length, end = start) { input.value = value; input.selectionStart = start; input.selectionEnd = end; },
+    status: btn && part('dict-status'), clock: btn && part('dict-clock'),
+    state: () => btn.dataset.state,
+    // tap, and wait for the microphone
+    async open() { btn.onclick(); await until(() => btn.dataset.state !== 'opening', 'the microphone'); },
+  };
 }
 
-const escape = () => { for (const fn of docKeys) fn({ key: 'Escape' }); };
+// A test that fails mid-take must not leave its clock running: the suite would
+// never exit, and the failure would read as a hang.
+test.afterEach(() => { for (const fn of docKeys) fn({ key: 'Escape' }); });
 
-// ---- the tests -------------------------------------------------------------
+const key = (k, extra = {}) => {
+  const e = { key: k, prevented: false, stopped: false, preventDefault() { e.prevented = true; }, stopPropagation() { e.stopped = true; }, ...extra };
+  for (const fn of docKeys) fn(e);
+  return e;
+};
 
-test('no stt on the board: no button, nothing added to the composer', async () => {
+// ---- the state machine, on its own ------------------------------------------
+
+test('a take: idle → opening → recording → finalizing → sent, or → edit', async () => {
+  const { nextMicState: next } = await import(MOD);
+  let s = 'idle';
+  s = next(s, 'tap'); assert.equal(s, 'opening');
+  s = next(s, 'ready'); assert.equal(s, 'recording');
+  s = next(s, 'send'); assert.equal(s, 'finalizing');
+  assert.equal(next(s, 'final', { intent: 'send' }), 'sent');
+  assert.equal(next(s, 'final', { intent: 'edit' }), 'edit');
+  assert.equal(next(next('recording', 'edit'), 'final', { intent: 'edit' }), 'edit');
+});
+
+test('discard ends a take from anywhere in it, and means nothing at rest', async () => {
+  const { nextMicState: next } = await import(MOD);
+  for (const s of ['opening', 'recording', 'finalizing', 'failed']) assert.equal(next(s, 'discard'), 'discarded', s);
+  for (const s of ['idle', 'sent', 'edit', 'discarded']) assert.equal(next(s, 'discard'), s, s);
+});
+
+test('a final that fails keeps the take: failed, and ↑ or ■ asks again', async () => {
+  const { nextMicState: next } = await import(MOD);
+  assert.equal(next('finalizing', 'error'), 'failed');
+  assert.equal(next('failed', 'send'), 'finalizing');
+  assert.equal(next('failed', 'edit'), 'finalizing');
+  assert.equal(next('recording', 'error'), 'recording');       // a failed preview is not a failed take
+  assert.equal(next('finalizing', 'empty'), 'discarded');      // nothing was heard
+});
+
+test('the next tap starts from wherever the last take came to rest', async () => {
+  const { nextMicState: next, micResting, MIC_STATES } = await import(MOD);
+  for (const s of ['idle', 'sent', 'edit', 'discarded']) assert.equal(next(s, 'tap'), 'opening', s);
+  for (const s of ['opening', 'recording', 'finalizing', 'failed']) assert.equal(next(s, 'tap'), s, s);
+  assert.deepEqual(MIC_STATES.filter(micResting), ['idle', 'sent', 'edit', 'discarded']);
+  assert.equal(next('opening', 'refused'), 'idle');
+});
+
+test('an event out of place changes nothing', async () => {
+  const { nextMicState: next } = await import(MOD);
+  assert.equal(next('idle', 'send'), 'idle');
+  assert.equal(next('idle', 'final'), 'idle');
+  assert.equal(next('opening', 'send'), 'opening');            // nothing recorded yet
+  assert.equal(next('recording', 'final'), 'recording');       // a stale answer
+  assert.equal(next('finalizing', 'send'), 'finalizing');      // a second press of ↑
+  assert.equal(next('recording', 'ready'), 'recording');
+  assert.equal(next('recording', 'nonsense'), 'recording');
+});
+
+test('a piece goes in at the caret, spaced from its neighbours, the caret left after it', async () => {
+  const { insertAt, seam } = await import(MOD);
+  assert.deepEqual(insertAt('', 0, 0, 'olá'), { value: 'olá', caret: 3 });
+  assert.deepEqual(insertAt('ada,', 4, 4, 'olá'), { value: 'ada, olá', caret: 8 });            // at the end: today's append
+  assert.deepEqual(insertAt('ada, ', 5, 5, 'olá'), { value: 'ada, olá', caret: 8 });
+  assert.deepEqual(insertAt('um três', 2, 2, 'dois'), { value: 'um dois três', caret: 7 });      // "um| três"
+  assert.deepEqual(insertAt('um três', 3, 3, 'dois'), { value: 'um dois três', caret: 7 });      // "um |três"
+  assert.deepEqual(insertAt('três', 0, 0, 'dois'), { value: 'dois três', caret: 4 });            // at the start
+  assert.deepEqual(insertAt('um XX três', 3, 5, 'dois'), { value: 'um dois três', caret: 7 });   // over a selection
+  assert.deepEqual(insertAt('ok.', 2, 2, 'então'), { value: 'ok então.', caret: 8 });            // no space before a full stop
+  assert.deepEqual(insertAt('abc', undefined, undefined, 'd'), { value: 'abc d', caret: 5 });    // no caret known: the end
+  assert.deepEqual(insertAt('abc', 99, 99, 'd'), { value: 'abc d', caret: 5 });
+  assert.deepEqual(seam('um três', 2, 2), { before: 'um', after: ' três', lead: ' ', trail: '' });
+});
+
+test('the small ones: where a segment is cut, how text joins, how the clock reads', async () => {
+  const { quietest, joinText, clock } = await import(MOD);
+  assert.equal(quietest([-20, -30, -60, -25, -70, -10], 1, 4), 2);   // the quietest INSIDE the window
+  assert.equal(quietest([-20, -30], 1, 2), 1);
+  assert.equal(joinText('ada,', 'olá'), 'ada, olá');
+  assert.equal(joinText('ada, ', 'olá'), 'ada, olá');
+  assert.equal(joinText('', 'olá'), 'olá');
+  assert.equal(joinText('ada', ''), 'ada');
+  assert.equal(clock(0), '0:00');
+  assert.equal(clock(7900), '0:07');
+  assert.equal(clock(125000), '2:05');
+});
+
+// ---- mounting ----------------------------------------------------------------
+
+test('no stt on the board: no button, no view, nothing added to the page', async () => {
   fakePage();
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  assert.equal(mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: false }), null);
-  assert.deepEqual(c.form.children, [c.input]);       // the composer it always was
-  assert.equal(c.form.children.length, 1);
+  const p = await page({ stt: false });
+  assert.equal(p.btn, null);
+  assert.deepEqual(p.form.children, [p.input]);       // the composer it always was
+  assert.deepEqual(p.panel.children, [p.form]);       // and the panel too
+  assert.equal(docKeys.length, 0);
+});
+
+test('with stt: the button sits before the textarea, the view waits hidden in the panel', async () => {
+  fakePage();
+  const p = await page();
+  assert.deepEqual(p.form.children, [p.btn, p.input]);
+  assert.equal(p.btn.textContent, '🎤');
+  assert.equal(p.state(), 'idle');
+  assert.equal(p.root.id, 'chat-dictation');
+  assert.equal(p.root.hidden, true);
+  assert.ok(p.send && p.stop && p.discard);
 });
 
 // The captain's home-screen web app: `stt` is true, `navigator.mediaDevices` is
@@ -104,130 +255,584 @@ test('no stt on the board: no button, nothing added to the composer', async () =
 test('no getUserMedia: the button mounts, and the tap says why it cannot record', async () => {
   fakePage();
   Object.defineProperty(global, 'navigator', { configurable: true, value: {} });
-  global.isSecureContext = true;
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  const btn = mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: true });
-  assert.ok(btn);
-  assert.deepEqual(c.form.children, [btn, c.input]);
-  btn.onclick();
-  assert.match(c.errEl.textContent, /Safari/);
-  assert.equal(c.errEl.hidden, false);
-  assert.equal(recorders.length, 0);                  // nothing was opened
+  const p = await page();
+  assert.ok(p.btn);
+  p.btn.onclick();
+  assert.match(p.errEl.textContent, /Safari/);
+  assert.equal(p.errEl.hidden, false);
+  assert.equal(contexts.length, 0);                   // nothing was opened
+  assert.equal(p.state(), 'idle');
+  assert.equal(p.root.hidden, true);
 });
 
 test('no getUserMedia off https: the tap blames the origin, not the browser', async () => {
   fakePage();
   Object.defineProperty(global, 'navigator', { configurable: true, value: {} });
   global.isSecureContext = false;
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  const btn = mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: true });
-  btn.onclick();
-  assert.match(c.errEl.textContent, /https/);
+  const p = await page();
+  p.btn.onclick();
+  assert.match(p.errEl.textContent, /https/);
 });
 
-test('permission refused: the message says so', async () => {
+test('permission refused: the message says so, nothing stays open', async () => {
   fakePage();
   gum = async () => { const e = new Error('The request is not allowed'); e.name = 'NotAllowedError'; throw e; };
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  const btn = mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: true });
-  btn.onclick();
-  await tick();
-  assert.match(c.errEl.textContent, /permission refused/);
-  assert.equal(btn.textContent, '\u{1F3A4}');                  // back to idle
-});
-
-test('tap, speak, tap: the blob is posted as multipart and the text lands in the composer', async () => {
-  fakePage();
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  const btn = mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: true });
-  assert.ok(btn);
-  assert.deepEqual(c.form.children, [btn, c.input]);  // beside the textarea, before it
-  assert.equal(btn.textContent, '🎤');
-
-  btn.onclick();
-  await tick();
-  assert.equal(recorders.length, 1);
-  assert.equal(recorders[0].state, 'recording');
-  assert.match(btn.textContent, /^● \d+s$/);          // the red dot and the seconds
-  assert.match(btn.className, /\brec\b/);
-
-  btn.onclick();                                       // he tapped again
-  await tick(); await tick();
-  assert.equal(recorders[0].state, 'inactive');
-  assert.equal(tracksStopped, 1);                      // the microphone is let go of
-  assert.equal(posted.length, 1);
-  assert.equal(posted[0].url, '/api/stt/transcribe');
-  assert.equal(posted[0].init.method, 'POST');
-  const fd = posted[0].init.body;
-  assert.ok(fd instanceof FormData);
-  assert.equal(fd.get('language'), 'pt');
-  assert.ok(fd.get('file'));
-  assert.equal(fd.get('file').name, 'speech.webm');
-
-  assert.equal(c.input.value, 'olá capitão');          // in the box, NOT sent
-  assert.deepEqual(c.input.caret, [11, 11]);
-  assert.equal(c.input.focused, 1);
-  assert.equal(btn.textContent, '🎤');                 // and back to idle
-  assert.equal(c.errEl.hidden, true);
-});
-
-test('the transcript is appended to what he already typed, space-separated', async () => {
-  fakePage();
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  c.input.value = 'ada,';
-  const btn = mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: true });
-  btn.onclick(); await tick();
-  btn.onclick(); await tick(); await tick();
-  assert.equal(c.input.value, 'ada, olá capitão');
-});
-
-test('Escape discards the take: nothing posted, the microphone closed', async () => {
-  fakePage();
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  const btn = mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: true });
-  btn.onclick(); await tick();
-  escape();
-  await tick(); await tick();
-  assert.equal(posted.length, 0);
-  assert.equal(c.input.value, '');
-  assert.equal(tracksStopped, 1);
-  assert.equal(btn.textContent, '🎤');
+  const p = await page();
+  await p.open();
+  assert.match(p.errEl.textContent, /permission refused/);
+  assert.equal(p.state(), 'idle');
+  assert.equal(p.btn.textContent, '🎤');
+  assert.equal(p.root.hidden, true);
+  assert.equal(contexts[0].closed, true);             // the context made in the tap is not left behind
 });
 
 test('a refused microphone is one line under the composer, gone on the next keystroke', async () => {
   fakePage();
   gum = async () => { throw new Error('Permission denied'); };
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  const btn = mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: true });
-  btn.onclick();
-  await tick();
-  assert.equal(c.errEl.hidden, false);
-  assert.match(c.errEl.textContent, /no microphone: Permission denied/);
-  assert.equal(btn.textContent, '🎤');
+  const p = await page();
+  await p.open();
+  assert.equal(p.errEl.hidden, false);
+  assert.match(p.errEl.textContent, /no microphone: Permission denied/);
   assert.equal(posted.length, 0);
-
-  c.input.dispatchEvent({ type: 'input' });
-  assert.equal(c.errEl.hidden, true);
-  assert.equal(c.errEl.textContent, '');
+  p.input.dispatchEvent({ type: 'input' });
+  assert.equal(p.errEl.hidden, true);
+  assert.equal(p.errEl.textContent, '');
 });
 
-test('an engine that is down says so and leaves the composer alone', async () => {
+// ---- the take ----------------------------------------------------------------
+
+test('tap: the context is made inside the tap, and the view opens over the panel', async () => {
   fakePage();
-  global.fetch = async () => ({ ok: false, status: 502, json: async () => ({}) });
-  const { mountMic } = await import(MOD);
-  const c = composer();
-  const btn = mountMic({ form: c.form, input: c.input, errEl: c.errEl, stt: true });
-  btn.onclick(); await tick();
-  btn.onclick(); await tick(); await tick();
-  assert.equal(c.input.value, '');
-  assert.equal(c.errEl.hidden, false);
-  assert.match(c.errEl.textContent, /transcription failed: HTTP 502/);
-  assert.equal(btn.textContent, '🎤');
+  const p = await page();
+  p.input.value = 'ada,';
+  p.btn.onclick();
+  assert.equal(contexts.length, 1);                   // before any await: iOS only wakes it in the gesture
+  assert.equal(contexts[0].state, 'running');
+  assert.equal(p.state(), 'opening');
+  assert.equal(p.btn.textContent, '…');
+  await until(() => p.state() === 'recording');
+  assert.equal(p.root.hidden, false);
+  assert.equal(p.root.dataset.state, 'recording');
+  assert.equal(p.status.textContent, 'listening');
+  assert.equal(p.clock.textContent, '0:00');
+  assert.equal(p.before.textContent, 'ada, ');        // pre-filled with the composer, the words to land after it
+  assert.equal(p.after.textContent, '');
+  assert.equal(p.hint.hidden, true);                  // the invitation is for an empty box
+  assert.equal(p.input.blurred, 1);                   // the keyboard gives the screen back
+  assert.equal(p.root.focused, 1);
+  key('Escape');
+});
+
+test('live text: the audio so far goes up as WAV, and each answer replaces the last', async () => {
+  fakePage();
+  const answers = ['olá', 'olá capitão', 'olá capitão, tudo bem'];
+  engine = (n) => answers[Math.min(n, answers.length - 1)];
+  const p = await page();
+  await p.open();
+  feed(10);
+  await until(() => posted.length === 1);
+  assert.equal(posted[0].url, '/api/stt/transcribe');
+  assert.equal(posted[0].init.method, 'POST');
+  assert.ok(posted[0].init.body instanceof FormData);
+  assert.equal(posted[0].init.body.get('language'), 'pt');
+  assert.equal(posted[0].name, 'speech.wav');
+  assert.equal(posted[0].type, 'audio/wav');
+  assert.equal(posted[0].size, WAV(10));
+  await until(() => p.live.textContent === 'olá');
+  feed(10);
+  await until(() => posted.length === 2);
+  assert.equal(posted[1].size, WAV(20));               // everything so far, not the new part
+  await until(() => p.live.textContent === 'olá capitão');
+  assert.equal(p.input.value, '');                     // a preview never touches the composer
+  assert.equal(p.sent.length, 0);
+  key('Escape');
+});
+
+test('a preview cut mid-sentence loses the "..." the engine closes it with; the final keeps its own', async () => {
+  fakePage();
+  engine = (n, size) => (size === WAV(8) ? 'e então...' : n === 0 ? 'confira se o texto aparece ao vivo enquanto...' : 'e depois…');
+  const p = await page();
+  await p.open();
+  feed(4);
+  await until(() => p.live.textContent === 'confira se o texto aparece ao vivo enquanto');
+  feed(2);
+  await until(() => p.live.textContent === 'e depois');
+  feed(2);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'e então...');           // what he said, as the engine wrote it
+});
+
+test('nothing new was said: nothing is asked', async () => {
+  fakePage();
+  const p = await page();
+  await p.open();
+  await wait(30);                                      // several partial periods of silence from the processor
+  assert.equal(posted.length, 0);
+  feed(4);
+  await until(() => posted.length === 1);
+  await wait(30);
+  assert.equal(posted.length, 1);                      // the same audio is not transcribed twice
+  key('Escape');
+});
+
+test('requests never overlap: the next question waits for the last answer', async () => {
+  fakePage();
+  let release;
+  let open = 0, most = 0;
+  engine = async () => { open++; most = Math.max(most, open); await new Promise((r) => { release = r; }); open--; return 'olá'; };
+  const p = await page();
+  await p.open();
+  feed(5);
+  await until(() => posted.length === 1);
+  feed(5);
+  await wait(30);                                      // many periods pass while the engine thinks
+  assert.equal(posted.length, 1);
+  release();
+  await until(() => posted.length === 2);
+  assert.equal(most, 1);
+  release();
+  key('Escape');
+});
+
+test('a preview that fails changes nothing and the take goes on', async () => {
+  fakePage();
+  engine = (n) => (n === 0 ? { ok: false, status: 502, json: async () => ({}) } : 'olá capitão');
+  const p = await page();
+  await p.open();
+  feed(5);
+  await until(() => posted.length === 1);
+  await tick();
+  assert.equal(p.state(), 'recording');
+  assert.equal(p.note.hidden, true);
+  feed(5);
+  await until(() => p.live.textContent === 'olá capitão');
+  key('Escape');
+});
+
+test('↑ send: one transcription of the WHOLE recording is what is sent, not the previews', async () => {
+  fakePage();
+  // the previews and the final disagree, as they do: the engine hears more context
+  engine = (n, size) => (size === WAV(30) ? 'Olá, capitão. Tudo certo.' : 'ola capitao ' + n);
+  const p = await page();
+  await p.open();
+  feed(10);
+  await until(() => p.live.textContent === 'ola capitao 0');
+  feed(10);
+  await until(() => p.live.textContent === 'ola capitao 1');
+  feed(10);
+  p.send.onclick();
+  assert.equal(p.state(), 'finalizing');
+  assert.equal(p.status.textContent, 'transcribing…');
+  assert.equal(p.send.disabled, true);
+  assert.equal(p.stop.disabled, true);
+  assert.equal(tracksStopped, 1);                      // the microphone closes at the press, not at the answer
+  assert.equal(contexts[0].closed, true);
+  await until(() => p.state() === 'sent');
+  const last = posted[posted.length - 1];
+  assert.equal(last.size, WAV(30));                    // every frame, in one file
+  assert.equal(last.name, 'speech.wav');
+  assert.equal(p.input.value, 'Olá, capitão. Tudo certo.');
+  assert.deepEqual(p.sent, ['Olá, capitão. Tudo certo.']);   // the composer's own send, once, with the text in place
+  assert.equal(p.root.hidden, true);
+  assert.equal(p.btn.textContent, '🎤');
+  assert.equal(p.errEl.hidden, true);
+  await wait(20);
+  assert.equal(posted[posted.length - 1], last);       // and the live loop is over
+});
+
+test('↑ send with a draft in the composer: the words go after it', async () => {
+  fakePage();
+  const p = await page();
+  p.input.value = 'ada,';
+  await p.open();
+  feed(5);
+  p.send.onclick();
+  await until(() => p.state() === 'sent');
+  assert.deepEqual(p.sent, ['ada, olá capitão']);
+});
+
+test('■ stop & edit: the final text lands in the composer, caret at the end, NOT sent', async () => {
+  fakePage();
+  engine = (n, size) => (size === WAV(12) ? 'texto final' : 'prévia');
+  const p = await page();
+  p.input.value = 'ada,';
+  await p.open();
+  feed(8);
+  await until(() => p.live.textContent === 'prévia');
+  feed(4);
+  p.stop.onclick();
+  assert.equal(p.input.focused, 1);                    // inside the tap: iOS raises the keyboard only then
+  assert.equal(p.state(), 'finalizing');
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'ada, texto final');
+  assert.deepEqual(p.input.caret, [16, 16]);
+  assert.equal(p.input.focused, 2);
+  assert.equal(p.sent.length, 0);
+  assert.equal(p.root.hidden, true);
+  assert.equal(tracksStopped, 1);
+  assert.equal(contexts[0].closed, true);
+});
+
+// ---- a take is a piece of the message, put where he left the caret -----------
+
+test('insert at the caret mid-text: the view shows it there, ■ leaves the caret after the piece', async () => {
+  fakePage();
+  engine = (n, size) => (size === WAV(9) ? 'bem no meio' : 'bem no');
+  const p = await page();
+  p.type('começo e fim', 6);                            // "começo| e fim"
+  await p.open();
+  assert.equal(p.before.textContent, 'começo ');        // the whole composer, opened at the caret
+  assert.equal(p.after.textContent, ' e fim');
+  assert.equal(p.shown(), 'começo  e fim');
+  feed(6);
+  await until(() => p.live.textContent === 'bem no');
+  assert.equal(p.shown(), 'começo bem no e fim');       // live words standing where they will land
+  assert.equal(p.input.value, 'começo e fim');          // the composer itself waits for the final
+  feed(3);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'começo bem no meio e fim');
+  assert.deepEqual(p.input.caret, [18, 18]);            // right after "meio", not at the end
+  assert.equal(p.sent.length, 0);
+});
+
+test('a selection is replaced by the piece', async () => {
+  fakePage();
+  engine = () => 'amanhã cedo';
+  const p = await page();
+  p.type('reunião HOJE às dez', 8, 12);                 // HOJE selected
+  await p.open();
+  assert.equal(p.before.textContent, 'reunião ');
+  assert.equal(p.after.textContent, ' às dez');         // the selection is already out of the picture
+  feed(5);
+  await until(() => p.live.textContent === 'amanhã cedo');
+  assert.equal(p.shown(), 'reunião amanhã cedo às dez');
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'reunião amanhã cedo às dez');
+  assert.deepEqual(p.input.caret, [19, 19]);
+});
+
+test('↑ send mid-text: the combined message is what goes', async () => {
+  fakePage();
+  engine = () => 'do meio';
+  const p = await page();
+  p.type('início fim', 6);
+  await p.open();
+  feed(5);
+  p.send.onclick();
+  await until(() => p.state() === 'sent');
+  assert.deepEqual(p.sent, ['início do meio fim']);
+});
+
+test('discard or nothing heard mid-text: the composer and its selection are as he left them', async () => {
+  fakePage();
+  engine = () => '';
+  const p = await page();
+  p.type('reunião HOJE às dez', 8, 12);
+  await p.open();
+  feed(5);
+  p.send.onclick();
+  await until(() => p.state() === 'discarded');
+  assert.equal(p.input.value, 'reunião HOJE às dez');   // an empty take does not delete what was selected
+  await p.open();
+  feed(5);
+  key('Escape');
+  assert.equal(p.input.value, 'reunião HOJE às dez');
+  assert.equal(p.input.caret, null);
+});
+
+test('three cycles of dictate and edit: each piece lands where the caret was left', async () => {
+  fakePage();
+  const pieces = ['Primeiro ponto.', 'antes de tudo,', 'o segundo'];
+  let cycle = 0;
+  engine = () => pieces[cycle];
+  const p = await page();
+
+  // 1: an empty box — the piece is the message
+  await p.open();
+  assert.equal(p.hint.hidden, false);
+  feed(5);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'Primeiro ponto.');
+  assert.deepEqual(p.input.caret, [15, 15]);
+
+  // he types on, then goes back to the very start and dictates there
+  cycle = 1;
+  p.type('Primeiro ponto. Depois o terceiro.', 0);
+  await p.open();
+  assert.equal(p.before.textContent, '');
+  assert.equal(p.after.textContent, ' Primeiro ponto. Depois o terceiro.');
+  feed(5);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'antes de tudo, Primeiro ponto. Depois o terceiro.');
+  assert.deepEqual(p.input.caret, [14, 14]);
+
+  // he fixes the capital, selects "o terceiro" and says what it should have been
+  cycle = 2;
+  const v = 'antes de tudo, primeiro ponto. Depois o terceiro.';
+  p.type(v, v.indexOf('o terceiro'), v.indexOf('o terceiro') + 'o terceiro'.length);
+  await p.open();
+  feed(5);
+  await until(() => p.shown() === 'antes de tudo, primeiro ponto. Depois o segundo.');
+  p.send.onclick();
+  await until(() => p.state() === 'sent');
+  assert.deepEqual(p.sent, ['antes de tudo, primeiro ponto. Depois o segundo.']);
+
+  // three takes, three short jobs: each final is that take's own recording
+  const finals = posted.filter((q) => q.size === WAV(5));
+  assert.ok(finals.length >= 3);
+  assert.equal(contexts.length, 3);
+  assert.ok(contexts.every((c) => c.closed));
+});
+
+test('he typed while the engine read the final: the piece goes to the caret he has now', async () => {
+  fakePage();
+  let release;
+  engine = () => new Promise((r) => { release = () => r('ditado'); });
+  const p = await page();
+  p.type('abc', 3);
+  await p.open();
+  feed(5);
+  p.stop.onclick();                                     // the composer has the focus again from here
+  await until(() => posted.length === 1);
+  p.type('abc xyz', 7);
+  release();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'abc xyz ditado');
+});
+
+test('✕ discard: nothing reaches the composer, the microphone closes, no final is asked', async () => {
+  fakePage();
+  const p = await page();
+  p.input.value = 'ada,';
+  await p.open();
+  feed(5);
+  await until(() => posted.length === 1);
+  await tick();
+  p.discard.onclick();
+  assert.equal(p.state(), 'discarded');
+  assert.equal(p.root.hidden, true);
+  assert.equal(tracksStopped, 1);
+  assert.equal(contexts[0].closed, true);
+  await wait(20);
+  assert.equal(posted.length, 1);
+  assert.equal(p.input.value, 'ada,');
+  assert.equal(p.sent.length, 0);
+});
+
+test('Escape while the engine reads the final: the late answer goes nowhere', async () => {
+  fakePage();
+  let release;
+  engine = () => new Promise((r) => { release = () => r('tarde demais'); });
+  const p = await page();
+  await p.open();
+  feed(5);
+  p.send.onclick();
+  await until(() => posted.length === 1);
+  const e = key('Escape');
+  assert.equal(e.prevented, true);
+  assert.equal(p.state(), 'discarded');
+  assert.equal(posted[0].init.signal.aborted, true);   // and the request is let go of
+  release();
+  await wait(10);
+  assert.equal(p.input.value, '');
+  assert.equal(p.sent.length, 0);
+  assert.equal(p.state(), 'discarded');
+});
+
+test('Escape while the permission prompt is up: the stream that arrives is closed', async () => {
+  fakePage();
+  let grant;
+  gum = () => new Promise((r) => { grant = () => r(fakeStream()); });
+  const p = await page();
+  p.btn.onclick();
+  assert.equal(p.state(), 'opening');
+  key('Escape');
+  assert.equal(p.state(), 'discarded');
+  grant();
+  await wait(5);
+  assert.equal(tracksStopped, 1);
+  assert.equal(p.root.hidden, true);
+  assert.equal(p.state(), 'discarded');
+});
+
+test('keyboard: Enter sends, and the composer never sees the key', async () => {
+  fakePage();
+  const p = await page();
+  await p.open();
+  feed(5);
+  const e = key('Enter', { target: p.input });
+  assert.equal(e.prevented, true);
+  assert.equal(e.stopped, true);
+  assert.equal(p.state(), 'finalizing');
+  await until(() => p.state() === 'sent');
+  assert.deepEqual(p.sent, ['olá capitão']);
+});
+
+test('keyboard: a held Enter does not send, and Enter on a focused ■ or ✕ is that button\'s', async () => {
+  fakePage();
+  const p = await page();
+  await p.open();
+  feed(5);
+  const held = key('Enter', { repeat: true });
+  assert.equal(held.prevented, true);                  // still not a newline in the composer
+  assert.equal(p.state(), 'recording');
+  const onDiscard = key('Enter', { target: p.discard });
+  assert.equal(onDiscard.prevented, false);            // the browser clicks ✕
+  const onStop = key('Enter', { target: p.stop });
+  assert.equal(onStop.prevented, false);
+  assert.equal(p.state(), 'recording');
+  key('Escape');
+});
+
+test('keyboard: at rest the keys are nobody\'s', async () => {
+  fakePage();
+  const p = await page();
+  const enter = key('Enter');
+  const esc = key('Escape');
+  assert.equal(enter.prevented, false);
+  assert.equal(esc.prevented, false);
+  assert.equal(p.state(), 'idle');
+  assert.equal(posted.length, 0);
+});
+
+test('the final fails: the take is kept, the view says so, and ↑ asks again', async () => {
+  fakePage();
+  let down = true;
+  engine = () => (down ? { ok: false, status: 502, json: async () => ({}) } : 'agora sim');
+  const p = await page();
+  await p.open();
+  feed(8);
+  p.send.onclick();
+  await until(() => p.state() === 'failed');
+  assert.equal(p.root.hidden, false);                  // he is still looking at his words
+  assert.equal(p.note.hidden, false);
+  assert.match(p.note.textContent, /transcription failed: HTTP 502/);
+  assert.equal(p.status.textContent, 'not transcribed');
+  assert.equal(p.send.disabled, false);
+  assert.equal(p.input.value, '');
+  assert.equal(p.sent.length, 0);
+  down = false;
+  p.send.onclick();
+  assert.equal(p.note.hidden, true);
+  await until(() => p.state() === 'sent');
+  assert.equal(posted[posted.length - 1].size, WAV(8));   // the same recording, whole
+  assert.deepEqual(p.sent, ['agora sim']);
+});
+
+test('the final fails, then ■: the retry lands in the composer instead', async () => {
+  fakePage();
+  let down = true;
+  engine = () => (down ? Promise.reject(new Error('offline')) : 'agora sim');
+  const p = await page();
+  await p.open();
+  feed(8);
+  p.send.onclick();
+  await until(() => p.state() === 'failed');
+  assert.match(p.note.textContent, /offline/);
+  down = false;
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'agora sim');
+  assert.equal(p.sent.length, 0);
+});
+
+test('nothing was heard: the view closes, the composer is left alone, nothing is sent', async () => {
+  fakePage();
+  engine = () => '';
+  const p = await page();
+  p.input.value = 'ada,';
+  await p.open();
+  feed(5);
+  p.send.onclick();
+  await until(() => p.state() === 'discarded');
+  assert.equal(p.root.hidden, true);
+  assert.equal(p.input.value, 'ada,');
+  assert.equal(p.sent.length, 0);
+  assert.equal(p.errEl.hidden, false);
+  assert.match(p.errEl.textContent, /nothing was heard/);
+});
+
+test('a breath the engine signed off as "Obrigado." is not a message', async () => {
+  fakePage();
+  engine = () => 'Obrigado.';
+  const p = await page();
+  await p.open();
+  feed(5);                                             // 320ms: too short to be taken at its word
+  p.send.onclick();
+  await until(() => p.state() === 'discarded');
+  assert.equal(p.sent.length, 0);
+  assert.match(p.errEl.textContent, /nothing was heard/);
+});
+
+test('the microphone goes away mid-take: what was heard lands in the composer', async () => {
+  fakePage();
+  let stream;
+  gum = async () => (stream = fakeStream());
+  const p = await page();
+  await p.open();
+  feed(6);
+  stream.track.ended();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'olá capitão');
+  assert.equal(p.sent.length, 0);
+});
+
+test('a long take: previews go up a segment at a time, the final is still the whole of it', async () => {
+  fakePage();
+  // 64ms a frame at this rate: a 640ms segment is ten frames
+  engine = (n, size) => (size === WAV(40) ? 'o texto inteiro' : 'parte' + n);
+  const p = await page({ segmentMs: 640 });
+  await p.open();
+  feed(12);
+  await until(() => p.live.textContent === 'parte0');   // 12 frames ≥ a segment: frozen
+  assert.ok(posted[0].size <= WAV(12));
+  feed(4);
+  await until(() => p.live.textContent === 'parte0 parte1');
+  assert.ok(posted[1].size <= WAV(5), 'only what came after the cut: ' + posted[1].size);
+  feed(24);
+  await until(() => posted.length >= 3);
+  await until(() => /^parte0 parte1 parte2/.test(p.live.textContent));
+  for (const q of posted) assert.ok(q.size < WAV(40), 'no preview carries the whole take');
+  p.send.onclick();
+  await until(() => p.state() === 'sent');
+  assert.equal(posted[posted.length - 1].size, WAV(40));
+  assert.deepEqual(p.sent, ['o texto inteiro']);        // not "parte0 parte1 parte2…"
+});
+
+test('a segment is cut where he was quietest, and nothing either side of the cut is lost', async () => {
+  fakePage();
+  const p = await page({ segmentMs: 640 });
+  await p.open();
+  feed(6, 0.2); feed(1, 0.0001); feed(5, 0.2);          // a pause at frame 7 of 12
+  await until(() => posted.length === 1);
+  assert.equal(posted[0].size, WAV(7));                 // up to and including the quiet frame
+  await tick(); await tick();
+  feed(1, 0.2);
+  await until(() => posted.length === 2);
+  assert.equal(posted[1].size, WAV(6));                 // the five after the cut, and the new one
+  key('Escape');
+});
+
+test('one take after another: each opens its own microphone and closes it', async () => {
+  fakePage();
+  const p = await page();
+  await p.open();
+  feed(5);
+  p.send.onclick();
+  await until(() => p.state() === 'sent');
+  await p.open();
+  assert.equal(p.state(), 'recording');
+  assert.equal(p.live.textContent, '');                 // the last take's words are not this one's
+  feed(5);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(contexts.length, 2);
+  assert.ok(contexts.every((c) => c.closed));
+  assert.equal(tracksStopped, 2);
+  assert.equal(p.sent.length, 1);
 });
