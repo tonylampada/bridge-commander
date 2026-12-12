@@ -51,7 +51,14 @@
      build step. The map below is the whole integration — each bare specifier
      resolves to a build under ui/vendor/, catalogued in ui/vendor/README.md.
      All of them are upstream and unmodified except the font atlas, which is
-     generated here because no upstream sheet can spell Portuguese. -->
+     generated here because no upstream sheet can spell Portuguese.
+
+     The last entry is for our own modules. They are served under a versioned
+     path (server/uiversion.js) and reach the vendored ones by relative import,
+     which would put the version on those too: megabytes downloaded again on
+     every deploy, under a URL the bare specifiers above do not share. The
+     server rewrites its key to /ui/v/<ver>/js/../vendor/, so those imports land
+     on the one unversioned copy. Unrewritten, it maps the directory to itself. -->
 <script type="importmap">
 {
   "imports": {
@@ -62,9 +69,10 @@
     "@pmndrs/msdfonts/inter": "./vendor/msdfonts/inter-latin1.js",
     "marked": "./vendor/marked.esm.js",
     "yoga-layout/load": "./vendor/yoga-layout/src/load.js",
-    "zod": "./vendor/zod/index.js"
+    "zod": "./vendor/zod/index.js",
+    "/ui/js/../vendor/": "./vendor/"
   }
 }
 </script>
 
-<script type="module" src="./js/bridge3d/main.js"></script>
+<script type="module" src="/ui/js/bridge3d/main.js"></script>

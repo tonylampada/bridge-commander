@@ -82,6 +82,7 @@ const { workerBrief, listPlaybooks, resolvePlaybook, playbooksDir, PACKAGED_PLAY
 const names = require(path.join(__dirname, 'names.js'));
 const { STATE_DIR_NAME, migrateStateDir, migrateHomeStateDir } = require(path.join(__dirname, 'statedir.js'));
 const gitrev = require(path.join(__dirname, 'gitrev.js'));
+const uiversion = require(path.join(__dirname, 'uiversion.js'));
 const { charterPath, readCharter, writeCharter } = require(path.join(__dirname, 'charter.js'));
 const { resolveFileIn, pageInfo } = require(path.join(__dirname, 'ltpage.js'));
 const ltactions = require(path.join(__dirname, 'ltactions.js'));
@@ -154,7 +155,8 @@ const PID_FILE = path.join(STATE_DIR, 'server.pid');
 // metadata (name/mime/size), so GET can serve the right Content-Type and the
 // stored name can never be spoofed by the request path.
 const UPLOADS_DIR = path.join(STATE_DIR, 'uploads');
-const UI_DIR = path.join(__dirname, '..', 'ui');
+// BC_UI_DIR is a test-only seam (a test points it at a ui/ tree it can edit).
+const UI_DIR = process.env.BC_UI_DIR ? path.resolve(process.env.BC_UI_DIR) : path.join(__dirname, '..', 'ui');
 // Harness working state (session ids, prompts, turn-end logs) lives in the
 // WORKSPACE, never in the harness's global last-resort dir — two boards on one
 // machine must never share it. BC_HARNESS_STATE stays an explicit override.
@@ -4500,52 +4502,42 @@ const MIME = {
   '.webp': 'image/webp', '.hdr': 'image/vnd.radiance',
   '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.ktx2': 'image/ktx2',
 };
-// A strong validator over the bytes. If-None-Match is a list, and an edge that
-// compresses on the way (Cloudflare) hands the tag back weakened (W/"…"): a
-// weak match is still the same bytes we hashed, so it answers 304 too.
-function etagOf(data) { return '"' + crypto.createHash('sha1').update(data).digest('base64url') + '"'; }
-function etagMatches(header, etag) {
-  if (!header) return false;
-  return String(header).split(',').some((t) => {
-    const v = t.trim();
-    return v === '*' || v.replace(/^W\//, '') === etag;
-  });
-}
-function serveStatic(res, rel) {
+// What a browser, and any edge between it and us, may keep (server/uiversion.js
+// has the why of the versioned URLs).
+//
+//   /ui/v/<ver>/<rel>, <ver> current   a year, immutable. A deploy changes
+//                                      <ver>, so these URLs are never reused.
+//   /ui/v/<old>/<rel>                  the file as it is now, `no-store`. A tab
+//                                      open since before the deploy keeps
+//                                      working, and nothing files today's bytes
+//                                      under yesterday's name.
+//   /ui/(vendor|env|audio)/…           a year, immutable, versioned or not:
+//                                      their version is in their own path.
+//   any .html, and every other         `no-store`. The entries are what hand
+//   unversioned path                   the version out, so they are never kept;
+//                                      the rest is the manifest, the icons a
+//                                      push names, and the /lt/ SDK.
+//
+// `no-store` and not `no-cache` + ETag, which is what the unversioned paths had:
+// a phone behind Cloudflare went on running yesterday's JavaScript through it.
+const FOREVER = 'public, max-age=31536000, immutable';
+const uiVer = uiversion.tracker(UI_DIR);
+function serveStatic(res, reqRel) {
+  const { ver, rel } = uiversion.split(reqRel);
   const file = path.normalize(path.join(UI_DIR, rel));
   if (!file.startsWith(UI_DIR + path.sep) && file !== path.join(UI_DIR, 'index.html')) {
     return sendJson(res, 404, { error: 'not found' });
   }
   let data;
   try { data = fs.readFileSync(file); } catch (e) { return sendJson(res, 404, { error: 'not found' }); }
-  // Two populations of file, two policies.
-  //
-  // Ours changes every few minutes: `no-cache` plus a content-hash ETag. The
-  // browser (and any edge between) keeps a copy but asks before every use, and
-  // an unchanged file comes back a bodiless 304 — the board's ~60 modules cost
-  // a round of tiny requests per open instead of ~750 KB. The validator is the
-  // half that makes no-cache safe: without one, a phone behind a CDN once kept
-  // serving yesterday's JavaScript, which is why this used to be `no-store`.
-  //
-  // Vendored builds are immutable — their version is in the path, so a new
-  // version is a new URL — and one of them is four megabytes: keep it a year.
-  // Anchored at the start and cut at a separator: `ui/vendor/…` is vendored,
-  // anything merely spelled like it is ours. `ui/env/` (a 5.4 MB sky) and
-  // `ui/audio/` are the same population: replaced by editing the manifest that
-  // names them, never by mutating a file.
-  const vendored = /^(vendor|env|audio)([/\\]|$)/.test(rel);
-  const headers = {
-    'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
-    'Cache-Control': vendored ? 'public, max-age=31536000, immutable' : 'no-cache',
-  };
-  if (!vendored) {
-    headers.ETag = etagOf(data);
-    if (etagMatches(res.req && res.req.headers['if-none-match'], headers.ETag)) {
-      res.writeHead(304, { 'Cache-Control': headers['Cache-Control'], ETag: headers.ETag });
-      return res.end();
-    }
-  }
-  res.writeHead(200, headers);
+  const ext = path.extname(file);
+  const html = ext === '.html';
+  if (html) data = Buffer.from(uiversion.stamp(data.toString('utf8'), uiVer(true)));
+  const forever = !html && (uiversion.STABLE.test(rel) || (ver !== null && ver === uiVer()));
+  res.writeHead(200, {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': forever ? FOREVER : 'no-store',
+  });
   res.end(data);
 }
 

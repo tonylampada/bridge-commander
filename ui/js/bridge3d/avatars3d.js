@@ -24,7 +24,9 @@
 
 import * as THREE from 'three';
 
-export const SHEET = '/ui/img/avatars.png';
+// Relative to this module, so it carries the module's version
+// (server/uiversion.js) and a new sheet is a new URL.
+export const SHEET = new URL('../../img/avatars.png', import.meta.url).href;
 export const COLS = 8;
 export const COUNT = 64;
 
