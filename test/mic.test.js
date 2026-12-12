@@ -757,6 +757,17 @@ test('nothing was heard: the view closes, the composer is left alone, nothing is
   assert.match(p.errEl.textContent, /nothing was heard/);
 });
 
+test('ended before a single frame arrived: the engine is not asked about silence it was never sent', async () => {
+  fakePage();
+  const p = await page();
+  await p.open();
+  p.send.onclick();
+  await until(() => p.state() === 'discarded');
+  assert.equal(posted.length, 0);
+  assert.match(p.errEl.textContent, /nothing was heard/);
+  assert.equal(p.sent.length, 0);
+});
+
 test('a breath the engine signed off as "Obrigado." is not a message', async () => {
   fakePage();
   engine = () => 'Obrigado.';

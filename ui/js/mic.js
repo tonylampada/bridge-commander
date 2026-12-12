@@ -352,7 +352,8 @@ export function mountMic({ form, input, errEl, stt, panel, onSend, partialMs = P
     let text;
     const req = t.req = abortable();
     try {
-      text = await transcribe(t.frames, t.rate, req && req.signal);
+      // ended before the first frame arrived: there is nothing to ask about
+      text = t.frames.length ? await transcribe(t.frames, t.rate, req && req.signal) : '';
     } catch (e) {
       if (t !== take) return;
       t.req = null;
