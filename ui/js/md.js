@@ -12,7 +12,7 @@
 // ```mermaid fences for inline diagrams (click = fullscreen). Each enhancement
 // is per-node guarded, so calling mdEnhance again after a re-render is cheap
 // and idempotent.
-import { esc } from './util.js';
+import { esc, mediaKind } from './util.js';
 
 // Where an <img> in board markdown actually points. Markdown has no base of its
 // own — it renders into the board page — so `![](shot.png)` beside a document
@@ -48,11 +48,22 @@ const SANITIZE = {
 // cleared around the one sanitize call it belongs to.
 let mdBase = '';
 
+const MEDIA_TAGS = new Set(['IMG', 'AUDIO', 'VIDEO']);
 let configured = false;
 function configure(m, dp) {
   if (configured) return;
   configured = true;
   m.use({ gfm: true, breaks: true }); // breaks: single newline = <br>, as before
+  // `![x.mp3](attachment://id)` is a player, not a broken image: an image whose
+  // name (alt) or source ends in an audio/video extension renders as
+  // <audio>/<video controls>. Its src is rewritten by the same hook below, and
+  // DOMPurify still sanitizes the element.
+  m.use({ renderer: { image(t) {
+    const kind = mediaKind('', t.text) || mediaKind('', t.href);
+    if (!kind) return false; // marked's own <img>
+    return '<' + kind + ' controls playsinline preload="metadata" src="' + esc(t.href || '') + '"'
+      + (t.text ? ' title="' + esc(t.text) + '"' : '') + '></' + kind + '>';
+  } } });
   // links open in a new tab (the board is an SPA) — same policy as the old renderer
   dp.addHook('afterSanitizeAttributes', (node) => {
     if (node.tagName === 'A' && node.getAttribute('href')) {
@@ -67,7 +78,7 @@ function configure(m, dp) {
   // What the hook produces is a plain relative path, which is then validated
   // like any other.
   dp.addHook('uponSanitizeAttribute', (node, data) => {
-    if (data.attrName !== 'src' || node.tagName !== 'IMG') return;
+    if (data.attrName !== 'src' || !MEDIA_TAGS.has(node.tagName)) return;
     const to = mdImgSrc(data.attrValue, mdBase);
     if (to) data.attrValue = to;
   });

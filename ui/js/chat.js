@@ -5,7 +5,7 @@
 import { S, card, cards, lieutenants, lieutenant, lieutenantColor, lieutenantName, lieutenantAvatar, bubbleFaceId, lieutenantUnread, cardStatus, cardActivityTs, render, threadUnread, targetOwedState, targetOwedStale, USER } from './state.js';
 import { api } from './api.js';
 import { composerPaste } from './composerpaste.js';
-import { esc, hhmm, dayLabel, cardEmoji, setHtmlIfChanged, fmtSize, isImageMime, statusBlockHtml, ctxBarHtml, owedIndHtml } from './util.js';
+import { esc, hhmm, dayLabel, cardEmoji, setHtmlIfChanged, fmtSize, isImageMime, mediaKind, statusBlockHtml, ctxBarHtml, owedIndHtml } from './util.js';
 import { md, mdEnhance, copyText } from './md.js';
 import { addRunButton } from './runsnippet.js';
 import { speakMessage, trackMessages } from './voice.js';
@@ -165,6 +165,18 @@ function attachmentsHtml(atts, promote) {
       return '<div class="att att-img">' +
         '<img class="att-thumb" src="' + esc(url) + '" alt="' + esc(a.name || '') + '" loading="lazy" data-att-open ' + meta + '>' +
         pin + '</div>';
+    }
+    // audio/video play right in the bubble (preload=metadata: no bytes until
+    // asked, and the serve answers Range so iOS can play and seek); the name
+    // under it still opens the artifact viewer.
+    const kind = mediaKind(a.mime, a.name);
+    if (kind) {
+      return '<div class="att att-media">' +
+        '<' + kind + ' class="att-player" controls playsinline preload="metadata" src="' + esc(url) + '"></' + kind + '>' +
+        '<span class="att-open" data-att-open ' + meta + ' title="' + esc(a.name || '') + '">' +
+        '<span class="att-nm">' + esc(a.name || 'file') + '</span>' +
+        '<span class="att-sz">' + esc(fmtSize(a.size)) + '</span>' +
+        '</span>' + pin + '</div>';
     }
     return '<div class="att att-file">' +
       '<span class="att-open" data-att-open ' + meta + ' title="' + esc(a.name || '') + '">' +
