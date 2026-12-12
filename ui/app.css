@@ -330,6 +330,11 @@ body.resizing { user-select: none; cursor: col-resize; }
 }
 .att-file .att-open:hover { border-color: var(--accent2); }
 .att-ico { flex: none; font-size: 15px; }
+.att-media { display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
+.att-player { display: block; width: 300px; max-width: 100%; border-radius: 9px; }
+video.att-player { width: auto; max-height: 240px; background: #000; }
+.att-media .att-open { display: inline-flex; gap: 7px; align-items: baseline; cursor: pointer; }
+.att-media .att-open:hover .att-nm { text-decoration: underline; }
 .att-nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; font-size: 13px; }
 .att-sz { color: var(--faint); font-size: 11px; font-family: var(--mono); flex: none; }
 .att-pin {
@@ -1075,6 +1080,8 @@ a.a-uri { color: var(--accent); }
 .md blockquote { margin: 10px 0; padding: 2px 14px; border-left: 3px solid var(--accent2); color: var(--dim); }
 .md blockquote strong { color: var(--text); }
 .md img { max-width: 100%; border-radius: 6px; }
+.md audio, .md video { display: block; max-width: 100%; width: 320px; border-radius: 6px; }
+.md video { width: auto; max-height: 320px; }
 .md hr { border: none; border-top: 1px solid var(--line2); margin: 18px 0; }
 .md code { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12px; font-family: var(--mono); }
 .md pre { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 10px 0; }
