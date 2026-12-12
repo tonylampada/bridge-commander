@@ -1224,9 +1224,11 @@ a.a-uri { color: var(--accent); }
 
 /* ---------- lieutenant avatars (ui/img/avatars.png, 8x8 sprite sheet) ----------
    background-size 800% 800% is relative to the element's OWN box, so one class
-   renders correctly at any size — no per-context pixel math. */
+   renders correctly at any size — no per-context pixel math.
+   The url is relative to this sheet so it carries the sheet's version
+   (server/uiversion.js): the full path spelled out is one no deploy renames. */
 .avatar {
-  display: inline-block; flex: none; background-image: url('/ui/img/avatars.png');
+  display: inline-block; flex: none; background-image: url('img/avatars.png');
   background-size: 800% 800%; background-repeat: no-repeat; border-radius: 5px;
 }
 .lt-face {
@@ -1257,7 +1259,7 @@ a.a-uri { color: var(--accent); }
 }
 .avatar-cell {
   aspect-ratio: 1; border-radius: 8px; border: 2px solid transparent; cursor: pointer;
-  background-image: url('/ui/img/avatars.png'); background-size: 800% 800%; background-repeat: no-repeat;
+  background-image: url('img/avatars.png'); background-size: 800% 800%; background-repeat: no-repeat;
 }
 .avatar-cell:hover { border-color: var(--line2); }
 .avatar-cell.sel { border-color: var(--accent); }

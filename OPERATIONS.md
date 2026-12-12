@@ -27,7 +27,11 @@ The board runs from a checkout on disk; a merged PR is not live until that check
 
 - Pull the checkout the server actually runs from (not your worktree).
 - Restart the server only if `server/` or `harness/` changed.
-- UI-only changes need just a browser refresh — no restart.
+- UI-only changes need just a browser refresh — no restart, and no cache to purge. Every page
+  load hands out asset URLs under `/ui/v/<ver>/`, where `<ver>` is a hash of the `ui/` tree on
+  disk (`server/uiversion.js`), so a pull is a new set of URLs for Cloudflare, a home-screen app
+  and the browser alike. A stale UI after a refresh means the checkout did not advance:
+  `curl -s <board>/ | grep -o '/ui/v/[0-9a-f]*' | sort -u` before and after the pull must differ.
 
 ## Is the server running the code on disk?
 
