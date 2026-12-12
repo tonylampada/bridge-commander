@@ -175,30 +175,34 @@ body.resizing { user-select: none; cursor: col-resize; }
 /* queued-owed: delivered but not picked up yet — static hourglass, no animation,
    so a message sitting unseen in the inbox never reads as "being responded to" */
 .msg.typing.queued .tcheck { color: var(--dim); font-size: 13px; line-height: 1; }
-/* per-message speak button (agent bubbles only): hover-revealed on desktop */
-.msg.agent { position: relative; }
-.msg-speak {
-  position: absolute; right: 4px; bottom: 3px; padding: 1px 4px; line-height: 1;
-  font-size: 12px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--line);
+/* per-message buttons under a bubble — 🔊 speak (agent bubbles only) and ⧉ copy
+   (both sides; on agent bubbles it sits left of the 🔊: one tap → clipboard → the
+   phone's read-aloud shortcut). --mb is the square they fill: 30px under a mouse,
+   38px on touch, where a thumb has to land on it. Hover-revealed on desktop. */
+.msg.agent, .msg.user { position: relative; --mb: 30px; --mb-gap: 8px; --mb-icon: 15px; }
+@media (hover: none) { .msg.agent, .msg.user { --mb: 38px; --mb-gap: 10px; --mb-icon: 18px; } }
+.msg-speak, .msg-copy {
+  position: absolute; right: 4px; bottom: 3px; width: var(--mb); height: var(--mb); padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; line-height: 1;
+  font-size: var(--mb-icon); border-radius: 8px; background: var(--panel2); border: 1px solid var(--line);
   color: var(--dim); cursor: pointer; opacity: 0; transition: opacity .12s;
 }
+.msg.agent .msg-copy { right: calc(4px + var(--mb) + var(--mb-gap)); }
+/* the timestamp row is the buttons' row: as tall as they need (they overhang the
+   bubble's 9px bottom padding by 6px each way) and kept clear of them on the right,
+   so a one-word bubble is still wide enough to hold both */
+.msg.agent .ts, .msg.user .ts {
+  display: flex; align-items: center; min-height: calc(var(--mb) - 12px); margin-top: 7px;
+  padding-right: var(--mb);
+}
+.msg.agent .ts { padding-right: calc(2 * var(--mb) + var(--mb-gap)); }
 .msg.agent:hover .msg-speak, .msg-speak:focus-visible { opacity: .85; }
 .msg-speak:hover { opacity: 1; color: var(--text); border-color: var(--faint); }
 .msg-speak.speaking { opacity: 1; color: var(--accent); border-color: var(--accent2); }
-@media (hover: none) { .msg-speak { opacity: .6; } } /* touch: always visible, small */
-/* per-message copy button, same family — BOTH sides; on agent bubbles it sits
-   left of the 🔊 (one tap → clipboard → the phone's read-aloud shortcut) */
-.msg.user { position: relative; }
-.msg-copy {
-  position: absolute; right: 4px; bottom: 3px; padding: 1px 5px; line-height: 1;
-  font-size: 12px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--line);
-  color: var(--dim); cursor: pointer; opacity: 0; transition: opacity .12s;
-}
-.msg.agent .msg-copy { right: 32px; }
 .msg:hover .msg-copy, .msg-copy:focus-visible { opacity: .85; }
 .msg-copy:hover { opacity: 1; color: var(--text); border-color: var(--faint); }
 .msg-copy.ok { opacity: 1; color: var(--ok); border-color: var(--ok); }
-@media (hover: none) { .msg-copy { opacity: .6; } } /* touch: always visible, small */
+@media (hover: none) { .msg-speak, .msg-copy { opacity: .7; } } /* touch: always visible */
 
 /* slash-command request+reply: the SYSTEM speaking, not a lieutenant. Full-width
    console block — monospace, dim palette, subtle border, a small ⌘ affordance —
