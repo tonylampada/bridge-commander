@@ -56,6 +56,9 @@ const FRAME = 1024;
 const WAV = (frames) => 44 + frames * FRAME * 2;
 
 let docKeys = [];
+let docOn = {};                      // every listener the page was given, by event
+let winOn = {};
+let store = null;                    // localStorage
 let contexts = [];
 let posted = [];
 let tracksStopped = 0;
@@ -83,14 +86,27 @@ function fakeStream() {
   return { getTracks: () => [track], getAudioTracks: () => [track], track };
 }
 
+function fakeStore(had = {}) {
+  const m = { ...had };
+  return { m, getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; } };
+}
+// the page is put away, or handed back, the way a phone does it
+function hide() { global.document.hidden = true; for (const fn of docOn.visibilitychange || []) fn({ type: 'visibilitychange' }); }
+function show() { global.document.hidden = false; for (const fn of docOn.visibilitychange || []) fn({ type: 'visibilitychange' }); }
+
 function fakePage() {
-  docKeys = []; contexts = []; posted = []; tracksStopped = 0;
+  docKeys = []; docOn = {}; winOn = {}; contexts = []; posted = []; tracksStopped = 0;
   gum = async () => fakeStream();
   engine = () => 'olá capitão';
   global.document = {
+    hidden: false,
     createElement: (tag) => el(tag),
-    addEventListener(ev, fn) { if (ev === 'keydown') docKeys.push(fn); },
+    addEventListener(ev, fn) { if (ev === 'keydown') docKeys.push(fn); (docOn[ev] ||= []).push(fn); },
   };
+  global.window = { addEventListener(ev, fn) { (winOn[ev] ||= []).push(fn); } };
+  store = fakeStore();
+  Object.defineProperty(global, 'localStorage', { configurable: true, writable: true, value: store });
+  delete global.location;
   Object.defineProperty(global, 'navigator', {
     configurable: true,
     value: { mediaDevices: { getUserMedia: (c) => gum(c) } },
@@ -1059,4 +1075,333 @@ test('at the end of a take a desktop gets its field back; a phone gets no keyboa
     assert.equal(q.input.focused, 1);                  // inside the tap
     await until(() => q.state() === 'edit');
   } finally { delete global.matchMedia; }
+});
+
+// ---- nothing waits forever (MNC-354) -------------------------------------------
+// The captain's phone: the mic worked, the app sat in the background a while,
+// and the next tap did nothing until the app was restarted. A page back from the
+// background gets promises that never settle and an audio context that makes no
+// sound; each of these is one of those, and each has to end at rest with the
+// reason on screen and the button answering.
+
+const never = () => new Promise(() => {});
+
+// A context iOS will not run: resume() is accepted and never answers, the state
+// stays where the interruption left it, and the processor is never called.
+function deadContext(state = 'interrupted') {
+  return class extends FakeContext {
+    constructor() { super(); this.state = state; this.resumes = 0; }
+    resume() { this.resumes++; return never(); }
+  };
+}
+
+test('deaf: a recording that never heard a thing goes back to idle; nothing else is deaf', async () => {
+  const { nextMicState: next, MIC_STATES } = await import(MOD);
+  assert.equal(next('recording', 'deaf'), 'idle');
+  for (const s of MIC_STATES.filter((x) => x !== 'recording')) assert.equal(next(s, 'deaf'), s, s);
+});
+
+test('getUserMedia never answers: the wait ends, the sheet says why, and the next tap opens the microphone', async () => {
+  fakePage();
+  gum = never;
+  const p = await page({ openMs: 20 });
+  p.btn.onclick();
+  assert.equal(p.state(), 'opening');
+  await until(() => p.state() === 'idle', 'the opening to give up');
+  assert.equal(p.errEl.hidden, false);
+  assert.match(p.errEl.textContent, /microphone did not answer/);
+  assert.doesNotMatch(p.btn.className, /busy/);
+  assert.equal(contexts[0].closed, true);             // the context made in the tap went with it
+  assert.equal(p.mic.active(), false);
+  gum = async () => fakeStream();
+  await p.open();
+  assert.equal(p.state(), 'recording');
+  assert.equal(p.errEl.hidden, true);
+  assert.equal(contexts.length, 2);
+});
+
+test('getUserMedia answers after the wait ran out: the stream is closed and nothing opens', async () => {
+  fakePage();
+  let grant;
+  gum = () => new Promise((r) => { grant = () => r(fakeStream()); });
+  const p = await page({ openMs: 10 });
+  p.btn.onclick();
+  await until(() => p.state() === 'idle');
+  grant();
+  await wait(5);
+  assert.equal(tracksStopped, 1);
+  assert.equal(p.state(), 'idle');
+  assert.equal(p.ui(), 'idle');
+  assert.equal(p.root.hidden, true);
+});
+
+test('a second tap on a mic that is still opening starts over inside that tap; a double tap does not', async () => {
+  fakePage();
+  let asks = 0;
+  gum = () => { asks++; return asks === 1 ? never() : Promise.resolve(fakeStream()); };
+  const p = await page({ retapMs: 15 });
+  p.btn.onclick();
+  p.btn.onclick();                                    // the double tap: still one opening
+  assert.equal(asks, 1);
+  assert.equal(contexts.length, 1);
+  await wait(25);
+  assert.equal(p.state(), 'opening');                 // nothing ended it on its own yet
+  p.btn.onclick();
+  assert.equal(asks, 2);
+  assert.equal(contexts.length, 2);                   // a new context, made in the tap
+  assert.equal(contexts[0].closed, true);
+  await until(() => p.state() === 'recording');
+  assert.equal(contexts[1].closed, false);
+});
+
+test('the context never runs (resume never answers): no deaf take — idle, the reason shown, the mic and context let go', async () => {
+  fakePage();
+  global.AudioContext = deadContext('interrupted');
+  const p = await page({ soundMs: 100 });
+  await p.open();
+  assert.equal(p.state(), 'recording');               // the stream came; the sound never does
+  await until(() => p.state() === 'idle', 'the deaf take to end');
+  assert.equal(p.errEl.hidden, false);
+  assert.match(p.errEl.textContent, /no sound arrived \(audio: interrupted\)/);
+  assert.equal(p.ui(), 'idle');
+  assert.equal(p.root.hidden, true);
+  assert.equal(tracksStopped, 1);
+  assert.equal(contexts[0].closed, true);
+  assert.ok(contexts[0].resumes >= 3, 'asked to run in the tap, after the microphone opened, and while it stayed quiet');
+  assert.equal(posted.length, 0);                     // nothing to ask the engine about
+  assert.equal(p.input.value, '');
+  // the next tap is a gesture and builds everything again
+  global.AudioContext = FakeContext;
+  await p.open();
+  feed(4);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'olá capitão');
+});
+
+test('opening the microphone interrupts the context: it is asked to run again, then and whenever it stops', async () => {
+  fakePage();
+  let resumes = 0;
+  global.AudioContext = class extends FakeContext {
+    resume() { resumes++; return super.resume(); }
+  };
+  gum = async () => { contexts[0].state = 'interrupted'; return fakeStream(); };   // the session moved under it
+  const p = await page();
+  await p.open();
+  assert.equal(contexts[0].state, 'running');
+  assert.equal(resumes, 2);                           // in the tap, and again once the stream arrived
+  contexts[0].state = 'interrupted';
+  contexts[0].onstatechange();
+  assert.equal(contexts[0].state, 'running');
+  assert.equal(resumes, 3);
+  key('Escape');
+  assert.equal(contexts[0].onstatechange, null);      // a closed take answers nothing
+});
+
+test('the sound stops mid-take: it ends as ■ would, with what was heard', async () => {
+  fakePage();
+  const p = await page({ soundMs: 100, partialMs: 5000 });
+  await p.open();
+  feed(6);
+  await until(() => p.state() === 'edit', 'the quiet take to land');
+  assert.equal(p.input.value, 'olá capitão');
+  assert.equal(posted[posted.length - 1].size, WAV(6));
+  assert.match(p.errEl.textContent, /went quiet/);
+  assert.equal(tracksStopped, 1);
+  assert.equal(contexts[0].closed, true);
+});
+
+test('sound that keeps arriving is never mistaken for quiet', async () => {
+  fakePage();
+  const p = await page({ soundMs: 100, partialMs: 5000 });
+  await p.open();
+  for (let i = 0; i < 8; i++) { feed(1); await wait(45); }
+  assert.equal(p.state(), 'recording');
+});
+
+test('hidden mid-take on a phone: the microphone closes at once, what was heard lands, the mic is tappable', async () => {
+  fakePage();
+  const p = await page({ hideEnds: true });
+  await p.open();
+  feed(8);
+  hide();
+  assert.equal(tracksStopped, 1);                     // before any answer: the page may be frozen next
+  assert.equal(contexts[0].closed, true);
+  assert.equal(p.state(), 'finalizing');
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'olá capitão');
+  assert.equal(posted[posted.length - 1].size, WAV(8));
+  assert.equal(p.sent.length, 0);                     // kept, not sent
+  assert.match(p.errEl.textContent, /background/);
+  show();
+  assert.equal(p.mic.active(), false);
+  await p.open();
+  assert.equal(p.state(), 'recording');
+});
+
+test('the final was in flight while the page was away: asked again on return, and the lost answer lands nowhere', async () => {
+  fakePage();
+  let late;
+  engine = (n) => (n === 0 ? new Promise((r) => { late = () => r('a resposta perdida'); }) : 'de volta');
+  const p = await page({ hideEnds: true, partialMs: 5000 });
+  await p.open();
+  feed(8);
+  hide();
+  await until(() => posted.length === 1);
+  await wait(10);
+  assert.equal(p.state(), 'finalizing');              // frozen with the request out
+  show();
+  await until(() => p.state() === 'edit');
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1].size, WAV(8));               // the same recording, whole
+  assert.equal(p.input.value, 'de volta');
+  late();
+  await wait(5);
+  assert.equal(p.input.value, 'de volta');
+});
+
+test('he ended the take, then the page went away with the final out: the same — asked again on return', async () => {
+  fakePage();
+  engine = (n) => (n === 0 ? never() : 'de volta');
+  const p = await page({ hideEnds: true, partialMs: 5000 });
+  await p.open();
+  feed(8);
+  p.send.onclick();
+  await until(() => posted.length === 1);
+  hide();
+  show();
+  await until(() => p.state() === 'sent');
+  assert.deepEqual(p.sent, ['de volta']);
+  assert.equal(posted.length, 2);
+});
+
+test('hidden while the microphone is still opening: back to idle with the reason, and the late stream is closed', async () => {
+  fakePage();
+  let grant;
+  gum = () => new Promise((r) => { grant = () => r(fakeStream()); });
+  const p = await page({ hideEnds: true });
+  p.btn.onclick();
+  hide();
+  assert.equal(p.state(), 'idle');
+  assert.match(p.errEl.textContent, /background/);
+  assert.equal(contexts[0].closed, true);
+  grant();
+  await wait(5);
+  assert.equal(tracksStopped, 1);
+  assert.equal(p.state(), 'idle');
+});
+
+test('a desktop tab in the background keeps recording; pagehide ends the take anywhere', async () => {
+  fakePage();
+  const p = await page();                             // no coarse pointer: hidden is not being put away
+  await p.open();
+  feed(4);
+  hide();
+  assert.equal(p.state(), 'recording');
+  assert.equal(tracksStopped, 0);
+  show();
+  assert.equal(p.state(), 'recording');
+  for (const fn of winOn.pagehide) fn({ type: 'pagehide' });
+  assert.equal(tracksStopped, 1);
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'olá capitão');
+});
+
+test('the final never answers: the wait ends in failed, the recording is kept, and ■ asks again', async () => {
+  fakePage();
+  let up = false;
+  engine = () => (up ? 'agora sim' : never());
+  const p = await page({ finalWaitMs: 30, partialMs: 5000 });
+  await p.open();
+  feed(8);
+  p.stop.onclick();
+  await until(() => p.state() === 'failed', 'the final to time out');
+  assert.match(p.errEl.textContent, /transcription failed: no answer in/);
+  assert.equal(p.discard.hidden, false);
+  assert.equal(p.input.value, '');
+  up = true;
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'agora sim');
+  assert.equal(posted[posted.length - 1].size, WAV(8));
+});
+
+test('a preview that never answers is abandoned, and the live text goes on', async () => {
+  fakePage();
+  engine = (n) => (n === 0 ? never() : 'segue o texto');
+  const p = await page({ partialWaitMs: 20 });
+  await p.open();
+  feed(3);
+  await until(() => posted.length === 1);
+  feed(3);
+  await until(() => p.live.textContent === 'segue o texto', 'the next preview');
+  assert.equal(p.state(), 'recording');
+});
+
+// ---- ?micdebug -------------------------------------------------------------------
+
+test('?micdebug=1 turns the debug line on and is remembered; ?micdebug=0 forgets', async () => {
+  const { micDebugWanted } = await import(MOD);
+  const st = fakeStore();
+  assert.equal(micDebugWanted('', st), false);
+  assert.equal(micDebugWanted('?micdebug=1', st), true);
+  assert.equal(micDebugWanted('', st), true);          // the home-screen app starts at "/"
+  assert.equal(micDebugWanted('?x=1', st), true);
+  assert.equal(micDebugWanted('?micdebug=0', st), false);
+  assert.equal(micDebugWanted('', st), false);
+  assert.equal(micDebugWanted('?micdebug=1', null), true);   // no storage: this page only
+  assert.equal(micDebugWanted('', null), false);
+});
+
+test('without it there is no debug line; the handle still knows what happened', async () => {
+  fakePage();
+  const p = await page();
+  await p.open();
+  feed(4);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(find(p.shell, 'mic-debug'), null);
+  const log = p.mic.log().join('\n');
+  assert.match(log, /tap: idle → opening/);
+  assert.match(log, /microphone open: .*audio running/);
+  assert.match(log, /ready: opening → recording/);
+  assert.match(log, /first sound after/);
+  assert.match(log, /final: 11 chars/);
+});
+
+test('with it the sheet prints every transition, and why an opening failed', async () => {
+  fakePage();
+  global.AudioContext = deadContext('interrupted');
+  const p = await page({ debug: true, soundMs: 100 });
+  const line = find(p.shell, 'mic-debug');
+  assert.ok(line);
+  assert.match(line.textContent, /mic debug/);
+  await p.open();
+  await until(() => p.state() === 'idle');
+  assert.match(line.textContent, /tap: idle → opening/);
+  assert.match(line.textContent, /no sound for \d+ms: audio interrupted, 0 frames/);
+  assert.match(line.textContent, /deaf: recording → idle/);
+  hide();
+  assert.match(line.textContent, /hidden/);
+});
+
+test('no address bar: "micdebug" in the field and a tap on the mic switches the line, and starts no take', async () => {
+  fakePage();
+  const p = await page();
+  p.type('MicDebug ');
+  p.btn.onclick();
+  assert.equal(p.state(), 'idle');
+  assert.equal(contexts.length, 0);
+  assert.equal(p.input.value, '');
+  assert.equal(store.m['bc.micdebug'], '1');
+  const line = find(p.shell, 'mic-debug');
+  assert.equal(line.hidden, false);
+  p.type('micdebug');
+  p.btn.onclick();
+  assert.equal(line.hidden, true);
+  assert.equal(store.m['bc.micdebug'], undefined);
+  assert.equal(contexts.length, 0);
+  p.type('micdebug is a word I can still dictate after');
+  await p.open();
+  assert.equal(p.state(), 'recording');
 });

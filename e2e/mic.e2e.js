@@ -390,6 +390,84 @@ async function scenario(browser, base, engine, label, contextOpts) {
       assert.notStrictEqual(await tabs(), 'none');
       assert.strictEqual(await page.evaluate(() => getComputedStyle(document.body).position), 'static');
     });
+
+    // MNC-354: the mic worked, the app sat in the background, and the next tap
+    // did nothing until the app was restarted. What a phone does to a page it
+    // puts away is played here on a real AudioContext.
+    const micErr = () => page.evaluate(() => { const e = document.getElementById('chat-mic-err'); return e.hidden ? '' : e.textContent; });
+    const visible = (hidden) => page.evaluate((h) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+    const debugLine = () => page.evaluate(() => { const d = document.querySelector('.mic-debug'); return d && !d.hidden ? d.textContent : null; });
+
+    await step(label + ': "micdebug" in the field and a tap on the mic prints the mic\'s transitions in the sheet — no address bar needed', async () => {
+      assert.strictEqual(await debugLine(), null);
+      await tap('#chat-input');
+      await page.keyboard.type('micdebug');
+      await tap('#chat-mic');
+      assert.strictEqual(await ui(page), 'idle');                 // the switch, not a take
+      assert.ok(['idle', 'sent', 'edit', 'discarded'].includes(await micState(page)));
+      assert.strictEqual((await composer(page)).value, '');
+      assert.match(await debugLine(), /mic debug/);
+      const box = await page.evaluate(() => { const d = document.querySelector('.mic-debug').getBoundingClientRect(), s = document.getElementById('chat-form').getBoundingClientRect(); return [d.top >= s.top, d.bottom <= s.bottom, d.width > 200]; });
+      assert.deepStrictEqual(box, [true, true, true]);           // inside the sheet
+    });
+
+    await step(label + ': the app goes to the background mid-take — the microphone closes, what was heard is in the field, the next tap listens', async () => {
+      await tap('#chat-mic');
+      await waitUi(page, 'rec');
+      await page.waitForFunction(() => document.querySelector('.dict-live').textContent.length > 0, null, { timeout: 15000 });
+      await visible(true);
+      assert.ok(['finalizing', 'edit'].includes(await micState(page)));   // ended inside the event, not after an answer
+      await waitState(page, 'edit');
+      const final = engine.answers[engine.answers.length - 1];
+      assert.strictEqual((await composer(page)).value, final.text);
+      assert.match(await micErr(), /background/);
+      assert.match(await debugLine(), /hidden[\s\S]*edit: recording → finalizing[\s\S]*final: \d+ chars/);
+      await visible(false);
+      await tap('#chat-mic');
+      await waitUi(page, 'rec');
+      await page.waitForFunction(() => document.querySelector('.dict-live').textContent.length > 0, null, { timeout: 15000 });
+      await tap('.dict-discard');
+      assert.strictEqual((await composer(page)).value, final.text);
+    });
+
+    await step(label + ': an audio context that never runs — the take ends with the reason instead of listening to nothing, and the next tap records', async () => {
+      // back from the background: the context is accepted, never produces a
+      // sample, and resume() never answers
+      await page.evaluate(() => {
+        const Real = window.AudioContext;
+        window.__RealAC = Real;
+        window.AudioContext = class extends Real {
+          constructor(...a) { super(...a); this.suspend(); }
+          resume() { return new Promise(() => {}); }
+        };
+      });
+      const asked = engine.answers.length;
+      await tap('#chat-mic');
+      await waitUi(page, 'rec');
+      await waitState(page, 'idle');                             // SOUND_MS later, on its own
+      assert.match(await micErr(), /no sound arrived \(audio: suspended\)/);
+      assert.strictEqual(await ui(page), 'idle');
+      assert.strictEqual(engine.answers.length, asked);          // nothing to ask about
+      assert.match(await debugLine(), /no sound for \d+ms: audio suspended, 0 frames[\s\S]*deaf: recording → idle/);
+      await page.evaluate(() => { window.AudioContext = window.__RealAC; });
+      await tap('#chat-mic');
+      await waitUi(page, 'rec');
+      await page.waitForFunction(() => document.querySelector('.dict-live').textContent.length > 0, null, { timeout: 15000 });
+      assert.strictEqual(await micErr(), '');
+      await tap('.dict-discard');
+    });
+
+    await step(label + ': the debug line goes away the way it came', async () => {
+      await page.evaluate(() => { const i = document.getElementById('chat-input'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); });
+      await tap('#chat-input');
+      await page.keyboard.type('micdebug');
+      await tap('#chat-mic');
+      assert.strictEqual(await debugLine(), null);
+      assert.strictEqual(await page.evaluate(() => localStorage.getItem('bc.micdebug')), null);
+    });
   }
 
   assert.deepStrictEqual(errors, [], 'no page errors');

@@ -296,6 +296,10 @@ body.resizing { user-select: none; cursor: col-resize; }
 .sheet-notes { flex: none; min-width: 0; padding: 0 14px; }
 #chat-mic-err, #chat-send-err { padding: 0 2px 6px; font-size: 12px; color: var(--danger); }
 #chat-send-err.sync { color: var(--dim); }
+/* ?micdebug: the microphone's last transitions, for a phone with no console
+   (mic.js makes it only when asked). Selectable, so it can be copied out. */
+.mic-debug { margin: 0 0 6px; padding: 5px 7px; max-height: 9.5em; overflow: auto; border: 1px solid var(--line); border-radius: 6px; font: 10.5px/1.4 var(--mono); color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.mic-debug[hidden] { display: none; }
 
 .sheet-shell { flex: 1; min-height: 0; display: grid; align-items: center; column-gap: 8px; padding: 0 12px 10px; cursor: text; }
 #chat[data-compact="1"] .sheet-shell {

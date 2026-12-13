@@ -57,7 +57,7 @@
 // ## One take
 //
 //   idle ─tap→ opening ─ready→ recording ─send|edit→ finalizing ─final→ sent | edit
-//                 │                │                     │  └─error→ failed ─send|edit→ finalizing
+//                 │                │   └─deaf→ idle      │  └─error→ failed ─send|edit→ finalizing
 //                 └─refused→ idle  └──────── discard ────┴──────────────→ discarded
 //
 // `sent`, `edit` and `discarded` are where a take comes to rest; the next tap
@@ -70,6 +70,29 @@
 //
 // Only the take that is current when an answer arrives may touch the page:
 // `drop()` clears `take`, and every continuation checks it first.
+//
+// ## Nothing waits forever
+//
+// A phone puts the page away (the screen locks, he switches apps) and hands it
+// back with promises that never settle and an audio session that makes no
+// sound. Every state but the resting ones is therefore on a clock, and every
+// one of them says why it ended:
+//
+//   - opening: `getUserMedia` has OPEN_MS, and a second tap on a mic that has
+//     been opening for RETAP_MS starts over — the tap is the gesture iOS wants;
+//   - recording: the frames are counted. A take that never got one is `deaf`
+//     and goes back to idle; one that had some and lost them ends as ■ would,
+//     with what was heard. The context is resumed again after `getUserMedia`
+//     and whenever it reports it stopped — opening the microphone is itself an
+//     interruption of the context that was resumed inside the tap;
+//   - a request to the engine has a time limit, the final one included;
+//   - the page going away ends the take: the microphone is let go at once and
+//     the recording is transcribed. A final that was in flight across the
+//     absence is asked again on return rather than trusted.
+//
+// `?micdebug=1` (remembered; `?micdebug=0` forgets) prints the last
+// transitions in the sheet. The home-screen app has no address bar: there,
+// type `micdebug` in the field and tap the mic.
 
 import { encodeWav16k, rmsDb, isPhantom } from './callcore.js';
 
@@ -82,6 +105,14 @@ const FRAME = 1024;          // ScriptProcessor grain: ~21ms at 48k
 const BARS = 24;            // waveform bars on each side of the mic
 const METER_MS = 80;
 const DONE_MS = 1500;       // how long the piece that just landed stays highlighted
+const OPEN_MS = 10000;      // getUserMedia may sit behind a permission prompt; past this it is not coming
+const RETAP_MS = 1200;      // a tap on a mic that has been opening this long starts the opening over
+const SOUND_MS = 4000;      // a recording with no new frame for this long has lost its microphone (a Bluetooth route takes a second or two to start)
+const PARTIAL_WAIT_MS = 20000;   // a preview the engine has not answered by now is abandoned
+const FINAL_WAIT_MS = 45000;     // the final gets this, plus half the take's own length
+const DEBUG_KEY = 'bc.micdebug';
+const DEBUG_WORD = 'micdebug';   // typed in the field, then the mic tapped: the switch with no address bar
+const LOG_MAX = 14;
 
 // ── the state machine ───────────────────────────────────────────────────────
 export const MIC_STATES = ['idle', 'opening', 'recording', 'finalizing', 'failed', 'sent', 'edit', 'discarded'];
@@ -96,6 +127,7 @@ export function nextMicState(state, event, { intent = 'edit' } = {}) {
     case 'tap': return RESTING.has(state) ? 'opening' : state;
     case 'ready': return state === 'opening' ? 'recording' : state;
     case 'refused': return state === 'opening' ? 'idle' : state;
+    case 'deaf': return state === 'recording' ? 'idle' : state;   // it opened and never heard a thing
     case 'send':
     case 'edit': return state === 'recording' || state === 'failed' ? 'finalizing' : state;
     case 'final': return state === 'finalizing' ? (intent === 'send' ? 'sent' : 'edit') : state;
@@ -148,6 +180,19 @@ export function clock(ms) {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 
+// Whether the debug line is wanted: the address says so once and the browser
+// remembers, because a home-screen app always starts at "/".
+export function micDebugWanted(search, store) {
+  let q = null;
+  try { q = new URLSearchParams(search || '').get('micdebug'); } catch (e) {}
+  try {
+    if (q === '1') store.setItem(DEBUG_KEY, '1');
+    if (q === '0') store.removeItem(DEBUG_KEY);
+    if (q !== '1' && q !== '0') return store.getItem(DEBUG_KEY) === '1';
+  } catch (e) {}
+  return q === '1';
+}
+
 // shell: the sheet's control grid — the mic, ✕ and the waveform are added to
 // it, and app.css places them by name. field: the box around the textarea,
 // where the mirror goes. input, errEl: the textarea and the sheet's line of bad
@@ -163,7 +208,17 @@ export function clock(ms) {
 // A browser with no `getUserMedia` still gets the button: it mounts, and the tap
 // says why it cannot record. Returning null there left the captain's home-screen
 // web app with a composer that silently had no microphone and no explanation.
-export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onChange, partialMs = PARTIAL_MS, segmentMs = SEGMENT_MS, doneMs = DONE_MS }) {
+//
+// hideEnds: whether a hidden page ends the take. A phone suspends a page it
+// has put away; a desktop tab in the background keeps recording, so there it
+// is only `pagehide` and `freeze` that end one. debug: the ?micdebug line.
+export function mountMic({
+  shell, field, input, errEl, stt, panel, onSend, onChange,
+  partialMs = PARTIAL_MS, segmentMs = SEGMENT_MS, doneMs = DONE_MS,
+  openMs = OPEN_MS, retapMs = RETAP_MS, soundMs = SOUND_MS,
+  partialWaitMs = PARTIAL_WAIT_MS, finalWaitMs = FINAL_WAIT_MS,
+  hideEnds, debug,
+}) {
   if (!stt || !shell || !input) return null;
 
   const view = buildView(shell, field || shell);
@@ -177,6 +232,20 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
   // the focus back. On a phone a focus() outside a tap raises nothing on iOS
   // and a keyboard nobody asked for on Android, so there only ■ focuses.
   const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+  if (hideEnds == null) hideEnds = touch;
+  const store = (() => { try { return globalThis.localStorage || null; } catch (e) { return null; } })();
+  if (debug == null) debug = micDebugWanted(typeof location !== 'undefined' ? location.search : '', store);
+  let away = false;    // the page is put away (hidden on a phone, or frozen anywhere)
+
+  // What happened, in the order it happened — kept always (it is a dozen
+  // strings), shown only when he asked for it.
+  const log = [];
+  const note = (msg) => {
+    log.push(new Date().toTimeString().slice(0, 8) + ' ' + msg);
+    if (log.length > LOG_MAX) log.shift();
+    if (debug) view.debug(log, errEl);
+  };
+  const audioOf = (t) => (t && t.ctx && t.ctx.state) || 'none';
   const refocus = () => { if (!touch) { try { input.focus({ preventScroll: true }); } catch (e) {} } };
 
   const say = (msg) => {
@@ -204,11 +273,13 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
   function go(event, intent) {
     const next = nextMicState(state, event, { intent: intent || (take && take.intent) });
     if (next === state) return false;
+    note(event + ': ' + state + ' → ' + next);
     state = next;
     paint();
     return true;
   }
   paint();
+  if (debug) view.debug(log, errEl);
 
   // The highlight is over: the mirror steps aside and the textarea — which has
   // had the text, the caret and the focus all along — is what he sees.
@@ -237,14 +308,19 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
   // outlive the utterance, so the tracks and the context go here — at the end of
   // the take, not when the engine has answered.
   function release(t) {
+    if (t.openTimer) { clearTimeout(t.openTimer); t.openTimer = null; }
     if (t.partialTimer) { clearTimeout(t.partialTimer); t.partialTimer = null; }
     if (t.meterTimer) { clearInterval(t.meterTimer); t.meterTimer = null; }
-    if (t.req) { try { t.req.abort(); } catch (e) {} t.req = null; }
+    if (t.req) { cancel(t.req); t.req = null; }
     if (t.proc) { t.proc.onaudioprocess = null; try { t.proc.disconnect(); } catch (e) {} }
     if (t.src) { try { t.src.disconnect(); } catch (e) {} }
     if (t.sink) { try { t.sink.disconnect(); } catch (e) {} }
     if (t.stream) { for (const tr of t.stream.getTracks()) { try { tr.stop(); } catch (e) {} } t.stream = null; }
-    if (t.ctx) { try { const p = t.ctx.close(); if (p && p.catch) p.catch(() => {}); } catch (e) {} t.ctx = null; }
+    if (t.ctx) {
+      try { t.ctx.onstatechange = null; } catch (e) {}
+      try { const p = t.ctx.close(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+      t.ctx = null;
+    }
     if (!t.ended) t.ended = Date.now();
   }
 
@@ -253,6 +329,24 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
     const t = take;
     take = null;
     if (t) release(t);
+  }
+
+  // The opening came to nothing: back to idle, the reason on screen, the
+  // button his to tap again.
+  function refuse(msg) {
+    drop();
+    go('refused');
+    say(msg);
+  }
+
+  // Ask the context to run. iOS starts one suspended, parks it `interrupted`
+  // when the audio session is taken (the screen locking, a call — and the
+  // microphone opening), and a resume() that is refused or never answers is
+  // simply asked again at the next occasion.
+  function wake(t) {
+    const c = t.ctx;
+    if (!c || !c.resume || c.state === 'running' || c.state === 'closed') return;
+    try { const p = c.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
   }
 
   async function begin() {
@@ -266,6 +360,7 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
     const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!md || !md.getUserMedia || !AC) {
       go('refused');
+      note('no getUserMedia or no AudioContext');
       return say(typeof isSecureContext !== 'undefined' && !isSecureContext
         ? 'no microphone outside https — open the board over https to dictate'
         : 'this browser gives no microphone here — open the board in Safari to dictate');
@@ -276,6 +371,7 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
       started: 0, ended: 0, intent: 'edit',
       cut: 0, asked: 0, frozen: '', live: '',
       partialTimer: null, meterTimer: null, req: null, metered: 0, bars: [],
+      openTimer: null, tapped: Date.now(), seen: 0, quiet: 0,
     };
     // Where the piece goes, read at the tap: a textarea keeps its selection
     // when it loses focus, and the take is about to take the focus away.
@@ -285,12 +381,20 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
     // iOS starts one suspended, and only a gesture may wake it.
     try {
       t.ctx = new AC();
-      const p = t.ctx.resume && t.ctx.resume();
-      if (p && p.catch) p.catch(() => {});
+      wake(t);
     } catch (e) {
-      drop(); go('refused');
-      return say('the recorder refused: ' + why(e));
+      note('AudioContext threw: ' + why(e));
+      return refuse('the recorder refused: ' + why(e));
     }
+    note('audio ' + audioOf(t) + ', asking for the microphone');
+    // A getUserMedia that never answers (a phone back from the background can
+    // do that) must not own the button: the wait has an end, and it says so.
+    t.openTimer = setTimeout(() => {
+      t.openTimer = null;
+      if (t !== take || state !== 'opening') return;
+      note('getUserMedia: no answer in ' + openMs + 'ms, audio ' + audioOf(t));
+      refuse('the microphone did not answer in ' + Math.round(openMs / 1000) + 's — tap the mic to try again');
+    }, openMs);
     let stream;
     try {
       stream = await md.getUserMedia({
@@ -298,13 +402,15 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
       });
     } catch (e) {
       if (t !== take) return;
-      drop(); go('refused');
-      return say(e && e.name === 'NotAllowedError'
+      note('getUserMedia failed: ' + ((e && e.name) || '') + ' ' + why(e));
+      return refuse(e && e.name === 'NotAllowedError'
         ? 'microphone permission refused — allow it for this site, then tap again'
         : 'no microphone: ' + why(e));
     }
-    // Escape landed while the permission prompt was up: the stream is nobody's.
+    // Escape landed while the permission prompt was up, or the wait ran out:
+    // the stream is nobody's.
     if (t !== take) { for (const tr of stream.getTracks()) { try { tr.stop(); } catch (e) {} } return; }
+    clearTimeout(t.openTimer); t.openTimer = null;
     try {
       t.stream = stream;
       t.rate = t.ctx.sampleRate || 48000;
@@ -320,18 +426,29 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
         const f = new Float32Array(e.inputBuffer.getChannelData(0));
         t.frames.push(f);
         t.levels.push(rmsDb(f));
+        if (t.frames.length === 1) note('first sound after ' + (Date.now() - t.started) + 'ms');
       };
       t.src.connect(t.proc);
       t.proc.connect(t.sink);
       t.sink.connect(t.ctx.destination);   // a processor nobody listens to is never run
+      // Opening the microphone moved the phone's audio session, and the context
+      // resumed inside the tap may be standing still again: ask once more now,
+      // and every time it says it stopped.
+      t.ctx.onstatechange = () => {
+        if (t !== take) return;
+        note('audio ' + audioOf(t));
+        wake(t);
+      };
+      wake(t);
     } catch (e) {
-      drop(); go('refused');
-      return say('the recorder refused: ' + why(e));
+      note('recorder threw: ' + why(e));
+      return refuse('the recorder refused: ' + why(e));
     }
     // AirPods taken out, the input unplugged: what was heard is kept, and lands
     // in the field as if he had pressed ■.
     const track = stream.getAudioTracks && stream.getAudioTracks()[0];
-    if (track && track.addEventListener) track.addEventListener('ended', () => { if (t === take) finish('edit'); });
+    if (track && track.addEventListener) track.addEventListener('ended', () => { if (t === take) { note('track ended'); finish('edit'); } });
+    note('microphone open: track ' + ((track && track.readyState) || '?') + (track && track.muted ? ' MUTED' : '') + ', audio ' + audioOf(t));
 
     // He may have typed while the permission prompt was up: the caret that
     // counts is the one he has as the recording starts.
@@ -344,8 +461,28 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
     try { input.blur(); } catch (e) {}
     try { view.mirror.focus({ preventScroll: true }); } catch (e) {}
     meter(t);
-    t.meterTimer = setInterval(() => meter(t), METER_MS);
+    t.meterTimer = setInterval(() => { meter(t); watch(t); }, METER_MS);
     t.partialTimer = setTimeout(() => partial(t), partialMs);
+  }
+
+  // Is sound still arriving? Counted in ticks of the meter rather than read off
+  // a clock: a page that was frozen, or a main thread that was busy, made no
+  // ticks, so neither can pass for a microphone that went quiet.
+  function watch(t) {
+    if (t !== take || state !== 'recording') return;
+    if (t.frames.length !== t.seen) { t.seen = t.frames.length; t.quiet = 0; return; }
+    t.quiet++;
+    wake(t);
+    if (t.quiet * METER_MS < soundMs) return;
+    const audio = audioOf(t);
+    note('no sound for ' + t.quiet * METER_MS + 'ms: audio ' + audio + ', ' + t.frames.length + ' frames');
+    if (t.frames.length) return finish('edit', 'the microphone went quiet (audio: ' + audio + ') — what was heard is kept');
+    // It opened and never heard a thing: there is nothing to keep, and a new
+    // tap — a gesture, which is what iOS wants — builds it all again.
+    drop();
+    view.close(input);
+    go('deaf');
+    say('the microphone opened but no sound arrived (audio: ' + audio + ') — tap the mic to try again');
   }
 
   // The clock and the waveform. One bar per tick, the loudest frame since the
@@ -378,9 +515,9 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
       : end;
     t.asked = end;
     let text = null;
-    const req = t.req = abortable();
+    const req = t.req = request();
     try {
-      text = await transcribe(t.frames.slice(t.cut, stop), t.rate, req && req.signal);
+      text = await answer(req, transcribe(t.frames.slice(t.cut, stop), t.rate, req.signal), partialWaitMs);
     } catch (e) { /* a preview that failed is a preview that did not update */ }
     if (t.req === req) t.req = null;
     if (t !== take || state !== 'recording') return;
@@ -398,32 +535,48 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
 
   // He chose: ↑ (send) or ■ (edit). The microphone closes now, and the whole
   // recording is transcribed once — the live text is not the answer.
-  async function finish(intent) {
+  // `because`: what ended the take when it was not him (the page went away, the
+  // microphone went quiet) — it stays on screen with the text it left.
+  function finish(intent, because) {
     const t = take;
     if (!t || !go(intent)) return;
     t.intent = intent;
+    t.because = because || '';
     release(t);
     meter(t);
-    say('');
+    say(t.because);
+    return ask(t);
+  }
+
+  // The whole recording, asked of the engine. Called again for the same take
+  // when the answer was lost while the page was away.
+  async function ask(t) {
+    const intent = t.intent;
     let text;
-    const req = t.req = abortable();
+    const req = t.req = request();
+    req.crossed = away;
+    const began = Date.now();
+    const limit = finalWaitMs + t.frames.length * t.frameMs / 2;
+    note('final: ' + clock(t.frames.length * t.frameMs) + ' of sound' + (away ? ', page away' : ''));
     try {
       // ended before the first frame arrived: there is nothing to ask about
-      text = t.frames.length ? await transcribe(t.frames, t.rate, req && req.signal) : '';
+      text = t.frames.length ? await answer(req, transcribe(t.frames, t.rate, req.signal), limit) : '';
     } catch (e) {
-      if (t !== take) return;
+      if (t !== take || t.req !== req) return;   // ✕ landed, or the take was asked again
       t.req = null;
+      note('final failed after ' + (Date.now() - began) + 'ms: ' + why(e));
       if (go('error')) say('transcription failed: ' + why(e) + ' — ↑ or ■ tries again, ✕ discards');
       return;
     }
-    if (t !== take) return;          // ✕ landed while the engine was thinking
+    if (t !== take || t.req !== req) return;     // ✕ landed while the engine was thinking
     t.req = null;
+    note('final: ' + text.length + ' chars in ' + (Date.now() - began) + 'ms');
     if (!text || isPhantom(text, t.frames.length * t.frameMs)) {
       take = null;
       view.close(input);
       go('empty');
       if (intent === 'send') refocus();
-      return say('nothing was heard');
+      return say(joinText(t.because, 'nothing was heard'));
     }
     take = null;
     const piece = place(t, text, intent === 'edit');
@@ -468,9 +621,70 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
     return { before: s.before + s.lead, piece: text, after: s.trail + s.after };
   }
 
+  // The page is being put away. A phone suspends it within moments: the
+  // microphone is let go now, while this code still runs, and what was heard is
+  // on its way to the engine. Nothing here waits for an answer.
+  function leave(kind, sure) {
+    note(kind);
+    if (!sure && !hideEnds) return;
+    away = true;
+    const t = take;
+    if (!t) return;
+    if (state === 'opening') return refuse('the app went to the background before the microphone opened — tap the mic again');
+    if (state === 'recording') return finish('edit', 'the app went to the background — what was heard is kept');
+    if (t.req) t.req.crossed = true;
+  }
+  // …and handed back. A final that was in flight across the absence may never
+  // answer: it is asked again now rather than waited for.
+  function back(kind) {
+    note(kind);
+    const was = away;
+    away = false;
+    const t = take;
+    if (!t) return;
+    if (state === 'recording') return wake(t);
+    if (was && state === 'finalizing' && t.req && t.req.crossed) {
+      note('final: asked again');
+      cancel(t.req);
+      ask(t);
+    }
+  }
+  if (document.addEventListener) {
+    document.addEventListener('visibilitychange', () => (document.hidden ? leave('hidden') : back('visible')));
+    document.addEventListener('freeze', () => leave('freeze', true));
+    document.addEventListener('resume', () => back('resume'));
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('pagehide', () => leave('pagehide', true));
+    window.addEventListener('pageshow', (e) => { if (e && e.persisted) back('pageshow'); });
+  }
+
+  // The debug line's switch for a page with no address bar: the word in the
+  // field, then the mic.
+  function debugSwitch() {
+    if ((input.value || '').trim().toLowerCase() !== DEBUG_WORD) return false;
+    debug = !debug;
+    try { if (debug) store.setItem(DEBUG_KEY, '1'); else store.removeItem(DEBUG_KEY); } catch (e) {}
+    input.value = '';
+    try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+    note('debug ' + (debug ? 'on' : 'off'));
+    view.debug(debug ? log : null, errEl);
+    say(debug ? '' : 'mic debug off');
+    return true;
+  }
+
   // The centre button is the mic at rest and ■ during a take.
   btn.onclick = () => {
-    if (micResting(state)) return begin();
+    if (micResting(state)) return debugSwitch() || begin();
+    // Still opening after this long, and he tapped again: that microphone is
+    // not coming. This tap is a gesture — start over inside it.
+    if (state === 'opening') {
+      if (!take || Date.now() - take.tapped < retapMs) return;
+      note('tapped again while opening, audio ' + audioOf(take));
+      drop();
+      go('refused');
+      return begin();
+    }
     if (state !== 'recording' && state !== 'failed') return;
     // Inside the tap, not after the engine answers: iOS raises the keyboard
     // only for a focus() it can trace to a gesture, and "ready to type" means
@@ -511,6 +725,8 @@ export function mountMic({ shell, field, input, errEl, stt, panel, onSend, onCha
     active: () => !micResting(state),
     send: () => finish('send'),
     discard,
+    // what happened lately, oldest first (the ?micdebug line)
+    log: () => log.slice(),
   };
 }
 
@@ -525,7 +741,31 @@ async function transcribe(frames, rate, signal) {
   return typeof d.text === 'string' ? d.text.trim() : '';
 }
 
-function abortable() { return typeof AbortController !== 'undefined' ? new AbortController() : null; }
+// One question to the engine: something to abort it by, the clock it is on,
+// and whether the page went away while it was out (`crossed`).
+function request() {
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  return { ac, signal: ac ? ac.signal : undefined, timer: null, crossed: false };
+}
+// Its answer, or a rejection when `ms` have passed — a fetch a phone suspended
+// may never settle on its own, and the take must not wait on it for ever.
+function answer(req, promise, ms) {
+  return new Promise((resolve, reject) => {
+    req.timer = setTimeout(() => {
+      req.timer = null;
+      cancel(req);
+      reject(new Error('no answer in ' + Math.round(ms / 1000) + 's'));
+    }, ms);
+    const done = (fn) => (v) => { if (req.timer) { clearTimeout(req.timer); req.timer = null; } fn(v); };
+    promise.then(done(resolve), done(reject));
+  });
+}
+// Nobody is waiting for it any more: the clock goes with it.
+function cancel(req) {
+  if (!req) return;
+  if (req.timer) { clearTimeout(req.timer); req.timer = null; }
+  if (req.ac) { try { req.ac.abort(); } catch (e) {} }
+}
 function swallow(e) {
   if (e.preventDefault) e.preventDefault();
   if (e.stopPropagation) e.stopPropagation();
@@ -608,6 +848,7 @@ function buildView(shell, field) {
     else if (top < mirror.scrollTop) mirror.scrollTop = Math.max(0, top - 10);
   };
   let empty = true;
+  let dbg = null;
   return {
     btn, discard, mirror,
     // s: the field's text either side of the caret (seam()).
@@ -657,6 +898,18 @@ function buildView(shell, field) {
       mirror.scrollTop = top;
     },
     time(t) { if (time.textContent !== t) time.textContent = t; },
+    // The ?micdebug line: made the first time it is asked for, beside the
+    // sheet's line of bad news. null takes it away.
+    debug(lines, near) {
+      if (!lines && !dbg) return;
+      if (!dbg) {
+        dbg = mk('pre', 'mic-debug');
+        dbg.setAttribute('aria-hidden', 'true');
+        ((near && near.parentNode) || field).appendChild(dbg);
+      }
+      dbg.hidden = !lines;
+      dbg.textContent = lines ? 'mic debug · ' + (lines.length ? '\n' + lines.join('\n') : 'nothing yet') : '';
+    },
     // The newest bar stands next to the mic on both sides, the older ones
     // running outwards — the sound spreads from the button.
     wave(levels) {
