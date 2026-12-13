@@ -16,6 +16,7 @@ import { fileContextBlock } from './filectx.js';
 import { CHAT_KEY, CLOSED, encodeChat, decodeChat } from './chatmem.js';
 import { slashOptions } from './slash.js';
 import { mountMic } from './mic.js';
+import { mountSheet, followViewport } from './sheet.js';
 import { mountCallButton, syncButton as syncCallButton } from './call.js';
 import { mountPageButton, syncPageButton } from './ltpage.js';
 import { activityHtml, onActivity } from './activity.js';
@@ -425,12 +426,18 @@ export function renderChat() {
     inputEl.placeholder = 'create a lieutenant to start…';
     inputEl.disabled = true;
     attachBtn.disabled = true;
+    if (mic) mic.btn.disabled = true;
+    syncSheet();
     if (feed.key !== '') feedEl.innerHTML = '<div class="empty">no lieutenants yet — tap ＋ lieutenant above to start commanding</div>';
     feed = { key: '', blocks: [], tail: '' };
     return;
   }
-  inputEl.disabled = false;
-  attachBtn.disabled = false;
+  if (inputEl.disabled) {
+    inputEl.disabled = false;
+    attachBtn.disabled = false;
+    if (mic) mic.btn.disabled = false;
+    syncSheet();
+  }
   const isCard = S.chatMode.mode === 'card';
   const c = isCard ? card(S.chatMode.id) : null;
   const lt = currentLieutenant();
@@ -679,25 +686,31 @@ function addPendingFiles(files) {
   renderPendingAtts();
 }
 function renderPendingAtts() {
-  if (!pendingAtts.length) { attsEl.hidden = true; attsEl.textContent = ''; return; }
+  if (!pendingAtts.length) { attsEl.hidden = true; attsEl.textContent = ''; syncSheet(); return; }
   attsEl.hidden = false;
   attsEl.textContent = '';
   for (const p of pendingAtts) {
     const chip = document.createElement('span');
     chip.className = 'att-chip';
-    const isImg = isImageMime(p.file.type);
+    const name = p.file.name || 'file';
+    // the tag in the chip's corner: IMG for a picture, otherwise the extension
+    const th = document.createElement('span');
+    th.className = 'att-chip-th';
+    th.textContent = isImageMime(p.file.type) ? 'IMG' : ((/\.([a-z0-9]{1,4})$/i.exec(name) || [])[1] || 'file').toUpperCase();
     const nm = document.createElement('span');
     nm.className = 'att-chip-nm';
-    nm.textContent = (isImg ? '🖼 ' : '📄 ') + (p.file.name || 'file');
+    nm.textContent = name;
     const sz = document.createElement('span');
     sz.className = 'att-chip-sz';
     sz.textContent = fmtSize(p.file.size);
     const x = document.createElement('button');
-    x.type = 'button'; x.className = 'att-chip-x'; x.textContent = '✕'; x.title = 'remove';
+    x.type = 'button'; x.className = 'att-chip-x'; x.title = 'remove'; x.setAttribute('aria-label', 'remove ' + name);
+    x.innerHTML = '<svg class="sheet-ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg>';
     x.onclick = () => { pendingAtts = pendingAtts.filter((q) => q !== p); renderPendingAtts(); };
-    chip.append(nm, sz, x);
+    chip.append(th, nm, sz, x);
     attsEl.appendChild(chip);
   }
+  syncSheet();
 }
 attachBtn.onclick = () => fileInput.click();
 fileInput.onchange = () => { if (fileInput.files && fileInput.files.length) addPendingFiles([...fileInput.files]); fileInput.value = ''; };
@@ -721,25 +734,59 @@ composerEl.addEventListener('drop', (e) => {
 if (callBtn) mountCallButton(callBtn, currentLieutenant);
 // 📄 the lieutenant's page (ltpage.js): shown only when it has one.
 mountPageButton(document.getElementById('chat-page'), currentLieutenant);
-// The microphone, if the board has an engine behind /api/stt. mic.js mounts
-// nothing when it does not — a board with no stt block is byte-for-byte the
-// composer it was before this feature existed. While he dictates, its view
-// covers this panel; ↑ there is this composer's own send().
-api.config().then((cfg) => mountMic({
-  form: composerEl,
+// The file screen's context, riding along with every message (see "file
+// context" below) — declared here because the sheet asks whether there is one.
+let quote = null; // { name, lines?, text? }
+// The composer is a sheet (sheet.js): one line at rest, growing with the text,
+// dragged to any height by its grabber, sized against this panel. What it
+// cannot see for itself — files staged, whether there is anything to send — it
+// asks for here.
+const chatEl = document.getElementById('chat');
+const sheet = mountSheet({
+  panel: chatEl,
+  sheet: composerEl,
+  grab: document.getElementById('chat-grab'),
+  pctEl: document.getElementById('chat-grab-pct'),
   input: inputEl,
-  errEl: document.getElementById('chat-mic-err'),
-  panel: document.getElementById('chat'),
-  onSend: send,
-  stt: !!(cfg && cfg.stt),
-}), () => {});
+  state: () => ({
+    atts: pendingAtts.length,
+    cansend: !inputEl.disabled && (inputEl.value.trim().length > 0 || pendingAtts.length > 0 || !!quote),
+  }),
+});
+function syncSheet() { if (sheet) sheet.sync(); }
+// The phone's keyboard: the page follows the visible viewport while it is up.
+followViewport({ vv: window.visualViewport, root: document.documentElement, body: document.body, win: window });
+// The sheet changing height changes the feed's: a reader at the newest message
+// stays there, anyone scrolled up is left where they were.
+let feedPinned = true;
+feedEl.addEventListener('scroll', () => { feedPinned = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 48; }, { passive: true });
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { if (feedPinned) feedEl.scrollTop = feedEl.scrollHeight; }).observe(feedEl);
+
+// The microphone, if the board has an engine behind /api/stt. mic.js mounts
+// nothing when it does not — a board with no stt block has a sheet with no mic
+// in it. A take is written into this same field, and while one is on, the
+// sheet's ↑ ends it (send() below asks the mic first).
+let mic = null;
+api.config().then((cfg) => {
+  mic = mountMic({
+    shell: document.getElementById('chat-shell'),
+    field: document.getElementById('chat-field'),
+    input: inputEl,
+    errEl: document.getElementById('chat-mic-err'),
+    panel: chatEl,
+    onSend: send,
+    onChange: syncSheet,
+    stt: !!(cfg && cfg.stt),
+  });
+  if (mic) mic.btn.disabled = inputEl.disabled;
+}, () => {});
 // paste: files become attachments, text is inserted by us (composerpaste.js)
 inputEl.addEventListener('paste', (e) => {
   composerPaste(e, { input: inputEl, doc: document, addFiles: addPendingFiles });
 });
 
-// 200: app.css `.composer textarea` max-height — six lines of the editing size.
-function autoGrow(t) { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; }
+// The field grows with its text (six lines, then it scrolls) — the sheet's job.
+function autoGrow() { syncSheet(); }
 
 // ---------- file context (four-handed editing) ----------
 // While a file screen is open, EVERY message the captain sends carries which
@@ -751,12 +798,12 @@ function autoGrow(t) { t.style.height = 'auto'; t.style.height = Math.min(t.scro
 // refreshQuote() whenever it changes (open, cursor moved, closed). The message
 // itself still goes to the card's thread — the context travels with it, it
 // doesn't get an address of its own.
-let quote = null; // { name, lines?, text? }
 let quoteSource = () => null; // registered by main.js
 const quoteEl = document.getElementById('chat-quote');
 export function onQuoteSource(fn) { quoteSource = fn; refreshQuote(); }
 export function refreshQuote() { quote = quoteSource(); renderQuote(); }
 function renderQuote() {
+  syncSheet(); // a quote alone is something to send
   if (!quote) { quoteEl.hidden = true; quoteEl.textContent = ''; return; }
   quoteEl.hidden = false;
   quoteEl.textContent = '';
@@ -903,6 +950,8 @@ function clearSendError() {
 
 let sending = false;
 async function send() {
+  // A take is on: ↑ ends it, and the take calls back here with its text in the field.
+  if (mic && mic.active()) { mic.send(); return; }
   if (sending) return;
   const target = currentTarget();
   if (!target) return;
@@ -932,6 +981,10 @@ async function send() {
     closeSlash();
     pendingAtts = [];
     renderPendingAtts();
+    // Sent: the sheet goes back to resting, and on a phone the keyboard goes
+    // with it — the next thing he does is read the answer.
+    if (sheet) sheet.reset();
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) inputEl.blur();
     render();
     if (text) watchEcho(target, text);
   } catch (e) {

@@ -108,35 +108,48 @@ function fakePage() {
   };
 }
 
-// The chat panel with its composer in it, and a mic mounted on it.
+// The chat panel with the sheet in it — the control grid (`shell`) holding the
+// field, the field holding the textarea — and a mic mounted on it. `doneMs: 0`
+// skips the moment the landed piece stays highlighted, so a take is at rest the
+// instant its text lands; the tests of that moment ask for it by name.
 async function page(over = {}) {
   const { mountMic } = await import(MOD);
   const panel = el('section');
-  const form = el('form');
+  const shell = el('div');
+  const field = el('div');
   const input = el('textarea');
   const errEl = el('div');
   errEl.hidden = true;
-  form.children.push(input);
-  panel.children.push(form);
+  field.children.push(input);
+  shell.children.push(field);
+  panel.children.push(shell);
   const sent = [];
-  const btn = mountMic({
-    form, input, errEl, panel, stt: true, partialMs: 4,
+  const changes = [];
+  const mic = mountMic({
+    shell, field, input, errEl, panel, stt: true, partialMs: 4, doneMs: 0,
     onSend: () => sent.push(input.value),
+    onChange: (m) => changes.push(m),
     ...over,
   });
-  const root = btn ? panel.children[panel.children.length - 1] : null;
-  const part = (cls) => find(root, cls);
+  const btn = mic ? mic.btn : null;
+  const part = (cls) => find(shell, cls);
+  const root = mic ? part('dict-mirror') : null;
   return {
-    panel, form, input, errEl, btn, sent, root,
-    send: btn && part('dict-send'), stop: btn && part('dict-stop'), discard: btn && part('dict-discard'),
-    live: btn && part('dict-live'), before: btn && part('dict-before'), after: btn && part('dict-after'),
-    note: btn && part('dict-note'), hint: btn && part('dict-hint'),
-    // the whole message as the view shows it
+    panel, shell, field, input, errEl, mic, btn, sent, changes, root,
+    // ↑ is the composer's own button: chat.js hands its press to the take
+    send: mic && { onclick: () => mic.send() },
+    // ■ is the mic button itself, for as long as a take is on
+    stop: btn, discard: mic && part('dict-discard'),
+    live: mic && part('dict-live'), before: mic && part('dict-before'), after: mic && part('dict-after'),
+    hint: mic && part('dict-hint'),
+    // the whole message as the mirror shows it
     shown: () => part('dict-before').textContent + part('dict-live').textContent + part('dict-after').textContent,
     // he types: the box holds this, the caret (or selection) is here
     type(value, start = value.length, end = start) { input.value = value; input.selectionStart = start; input.selectionEnd = end; },
-    status: btn && part('dict-status'), clock: btn && part('dict-clock'),
+    status: mic && part('dict-status'), clock: mic && part('dict-clock'),
     state: () => btn.dataset.state,
+    // what the page is told: data-mic on the panel
+    ui: () => panel.dataset.mic,
     // tap, and wait for the microphone
     async open() { btn.onclick(); await until(() => btn.dataset.state !== 'opening', 'the microphone'); },
   };
@@ -229,24 +242,36 @@ test('the small ones: where a segment is cut, how text joins, how the clock read
 
 // ---- mounting ----------------------------------------------------------------
 
-test('no stt on the board: no button, no view, nothing added to the page', async () => {
+test('no stt on the board: no button, no mirror, nothing added to the sheet', async () => {
   fakePage();
   const p = await page({ stt: false });
-  assert.equal(p.btn, null);
-  assert.deepEqual(p.form.children, [p.input]);       // the composer it always was
-  assert.deepEqual(p.panel.children, [p.form]);       // and the panel too
+  assert.equal(p.mic, null);
+  assert.deepEqual(p.shell.children, [p.field]);      // the sheet's own controls and nothing else
+  assert.deepEqual(p.field.children, [p.input]);      // the field is the textarea
+  assert.equal(p.panel.dataset.mic, undefined);       // index.html's "idle" is never touched
   assert.equal(docKeys.length, 0);
 });
 
-test('with stt: the button sits before the textarea, the view waits hidden in the panel', async () => {
+test('with stt: the mic, ✕ and the waveform join the control row, the mirror waits hidden in the field', async () => {
   fakePage();
   const p = await page();
-  assert.deepEqual(p.form.children, [p.btn, p.input]);
-  assert.equal(p.btn.textContent, '🎤');
-  assert.equal(p.state(), 'idle');
+  const [field, discard, left, btn, right] = p.shell.children;
+  assert.equal(p.shell.children.length, 5);
+  assert.equal(field, p.field);
+  assert.equal(btn, p.btn);
+  assert.equal(btn.id, 'chat-mic');
+  assert.match(btn.innerHTML, /#i-mic/);
+  assert.match(btn.innerHTML, /#i-stop/);             // the same button is ■ during a take
+  assert.equal(discard, p.discard);
+  assert.equal(discard.hidden, true);                 // nothing to throw away yet
+  assert.ok(find(left, 'dict-wave') && find(right, 'dict-wave'));   // a wing of waveform either side of the mic
+  assert.equal(find(right, 'dict-clock'), p.clock);
+  assert.deepEqual(p.field.children, [p.input, p.root]);
   assert.equal(p.root.id, 'chat-dictation');
   assert.equal(p.root.hidden, true);
-  assert.ok(p.send && p.stop && p.discard);
+  assert.equal(p.state(), 'idle');
+  assert.equal(p.ui(), 'idle');
+  assert.equal(p.mic.active(), false);
 });
 
 // The captain's home-screen web app: `stt` is true, `navigator.mediaDevices` is
@@ -281,12 +306,13 @@ test('permission refused: the message says so, nothing stays open', async () => 
   await p.open();
   assert.match(p.errEl.textContent, /permission refused/);
   assert.equal(p.state(), 'idle');
-  assert.equal(p.btn.textContent, '🎤');
+  assert.doesNotMatch(p.btn.className, /busy/);
   assert.equal(p.root.hidden, true);
+  assert.equal(p.ui(), 'idle');
   assert.equal(contexts[0].closed, true);             // the context made in the tap is not left behind
 });
 
-test('a refused microphone is one line under the composer, gone on the next keystroke', async () => {
+test('a refused microphone is one line in the sheet, gone on the next keystroke', async () => {
   fakePage();
   gum = async () => { throw new Error('Permission denied'); };
   const p = await page();
@@ -301,7 +327,7 @@ test('a refused microphone is one line under the composer, gone on the next keys
 
 // ---- the take ----------------------------------------------------------------
 
-test('tap: the context is made inside the tap, and the view opens over the panel', async () => {
+test('tap: the context is made inside the tap, and the mirror takes the field\'s place', async () => {
   fakePage();
   const p = await page();
   p.input.value = 'ada,';
@@ -309,10 +335,15 @@ test('tap: the context is made inside the tap, and the view opens over the panel
   assert.equal(contexts.length, 1);                   // before any await: iOS only wakes it in the gesture
   assert.equal(contexts[0].state, 'running');
   assert.equal(p.state(), 'opening');
-  assert.equal(p.btn.textContent, '…');
+  assert.match(p.btn.className, /busy/);              // it pulses until the browser hands the microphone over
+  assert.equal(p.ui(), 'idle');                       // and the sheet has not moved yet
+  assert.equal(p.mic.active(), true);
   await until(() => p.state() === 'recording');
+  assert.doesNotMatch(p.btn.className, /busy/);
   assert.equal(p.root.hidden, false);
-  assert.equal(p.root.dataset.state, 'recording');
+  assert.equal(p.ui(), 'rec');                        // what lifts the sheet and turns the mic into ■
+  assert.equal(p.btn.attrs['aria-label'], 'stop and edit');
+  assert.equal(p.discard.hidden, false);
   assert.equal(p.status.textContent, 'listening');
   assert.equal(p.clock.textContent, '0:00');
   assert.equal(p.before.textContent, 'ada, ');        // pre-filled with the composer, the words to land after it
@@ -404,7 +435,7 @@ test('a preview that fails changes nothing and the take goes on', async () => {
   await until(() => posted.length === 1);
   await tick();
   assert.equal(p.state(), 'recording');
-  assert.equal(p.note.hidden, true);
+  assert.equal(p.errEl.hidden, true);
   feed(5);
   await until(() => p.live.textContent === 'olá capitão');
   key('Escape');
@@ -424,8 +455,10 @@ test('↑ send: one transcription of the WHOLE recording is what is sent, not th
   p.send.onclick();
   assert.equal(p.state(), 'finalizing');
   assert.equal(p.status.textContent, 'transcribing…');
-  assert.equal(p.send.disabled, true);
-  assert.equal(p.stop.disabled, true);
+  assert.equal(p.ui(), 'busy');                        // app.css takes ↑ and the mic out of reach on this
+  p.send.onclick();                                    // and a second press would mean nothing anyway
+  p.stop.onclick();
+  assert.equal(p.state(), 'finalizing');
   assert.equal(tracksStopped, 1);                      // the microphone closes at the press, not at the answer
   assert.equal(contexts[0].closed, true);
   await until(() => p.state() === 'sent');
@@ -435,7 +468,8 @@ test('↑ send: one transcription of the WHOLE recording is what is sent, not th
   assert.equal(p.input.value, 'Olá, capitão. Tudo certo.');
   assert.deepEqual(p.sent, ['Olá, capitão. Tudo certo.']);   // the composer's own send, once, with the text in place
   assert.equal(p.root.hidden, true);
-  assert.equal(p.btn.textContent, '🎤');
+  assert.equal(p.ui(), 'idle');
+  assert.equal(p.btn.attrs['aria-label'], 'dictate');
   assert.equal(p.errEl.hidden, true);
   await wait(20);
   assert.equal(posted[posted.length - 1], last);       // and the live loop is over
@@ -710,15 +744,18 @@ test('the final fails: the take is kept, the view says so, and ↑ asks again', 
   p.send.onclick();
   await until(() => p.state() === 'failed');
   assert.equal(p.root.hidden, false);                  // he is still looking at his words
-  assert.equal(p.note.hidden, false);
-  assert.match(p.note.textContent, /transcription failed: HTTP 502/);
+  assert.equal(p.errEl.hidden, false);
+  assert.match(p.errEl.textContent, /transcription failed: HTTP 502/);
   assert.equal(p.status.textContent, 'not transcribed');
-  assert.equal(p.send.disabled, false);
+  assert.equal(p.ui(), 'failed');                      // ↑, ■ and ✕ all still answer
+  assert.equal(p.discard.hidden, false);
+  p.input.dispatchEvent({ type: 'input' });            // a key he cannot see land does not dismiss the news
+  assert.equal(p.errEl.hidden, false);
   assert.equal(p.input.value, '');
   assert.equal(p.sent.length, 0);
   down = false;
   p.send.onclick();
-  assert.equal(p.note.hidden, true);
+  assert.equal(p.errEl.hidden, true);
   await until(() => p.state() === 'sent');
   assert.equal(posted[posted.length - 1].size, WAV(8));   // the same recording, whole
   assert.deepEqual(p.sent, ['agora sim']);
@@ -733,7 +770,7 @@ test('the final fails, then ■: the retry lands in the composer instead', async
   feed(8);
   p.send.onclick();
   await until(() => p.state() === 'failed');
-  assert.match(p.note.textContent, /offline/);
+  assert.match(p.errEl.textContent, /offline/);
   down = false;
   p.stop.onclick();
   await until(() => p.state() === 'edit');

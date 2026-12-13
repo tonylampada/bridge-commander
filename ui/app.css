@@ -136,7 +136,7 @@ body.resizing { user-select: none; cursor: col-resize; }
 #chat-title { font-weight: 600; font-size: 13.5px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #chat-card-open { color: var(--dim); font-size: 11.5px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; }
 #chat-card-open:hover { color: var(--accent); border-color: var(--accent2); }
-#chat-feed { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+#chat-feed { flex: 1 1 0; min-height: 56px; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
 
 .msg { max-width: 88%; flex: none; padding: 9px 13px; border-radius: 12px; font-size: 15px; line-height: 1.5; animation: msg-in .18s ease-out; }
 @keyframes msg-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -247,9 +247,175 @@ body.resizing { user-select: none; cursor: col-resize; }
 }
 .feed-expand:hover { color: var(--text); border-color: var(--accent2); }
 
-/* composer */
-.composer { flex: none; display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); align-items: flex-end; position: relative; }
-/* slash-command autocomplete — floats just above the composer */
+/* ---------- composer: the sheet (sheet.js, mic.js) ----------
+   The composer is a bottom sheet, and it is the keyboard's and the voice's at
+   once: a grabber, a line of bad news when there is one, and a grid holding
+   the field and its controls. Everything that changes — one line or two rows,
+   a height he dragged, a take being spoken — arrives as data-* on #chat:
+
+     data-compact  1 = at rest, one line: attach · field · mic · send
+     data-manual   1 = he set the height (--sheet-h, in px)
+     data-fill     1 = the field takes whatever height the sheet has
+     data-mic      idle | rec | busy | failed | done   (mic.js)
+     data-cansend  0 = nothing to send
+
+   One rule holds it together: every control is --ctl tall, and one line of
+   the text is too, so the resting row lines up with nothing nudged.
+
+   The text he edits is set LARGER than the text he reads (.msg is 15px): a
+   caret is placed between two letters, and between dictated pieces he places
+   it a lot. 18px here, 20px on a phone (the mobile block). */
+#chat { --ctl: 44px; --fs: 18px; --lh: 26px; }
+/* Heights are percentages of #chat, never of the window: on a desktop the chat
+   is a side panel. The feed above always keeps 64px. */
+.sheet {
+  position: relative; z-index: 2; flex: 0 1 auto; min-height: 0; max-height: calc(100% - 64px);
+  display: flex; flex-direction: column; background: var(--panel);
+  border-top: 1px solid var(--line2); border-radius: 22px 22px 0 0;
+  box-shadow: 0 -14px 34px rgba(0, 0, 0, .45);
+  padding-bottom: env(safe-area-inset-bottom);
+  transition: height .24s cubic-bezier(.2, .8, .2, 1);
+}
+.sheet.sizing { transition: none; }
+.sheet.drag { outline: 2px dashed var(--accent2); outline-offset: -4px; }
+#chat[data-manual="1"] .sheet { height: var(--sheet-h); }
+/* dictating lifts it to half the panel, unless he has put it somewhere himself */
+#chat[data-manual="0"]:not([data-mic="idle"]) .sheet { height: 52%; }
+/* the grabber shows 24px and answers to a finger: its touch area reaches 12px
+   into the chat above */
+.sheet-grab {
+  position: relative; flex: none; height: 24px; display: grid; place-items: center;
+  cursor: ns-resize; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.sheet-grab::before { content: ""; position: absolute; inset: -12px 0 -4px; }
+.sheet-grab i { width: 40px; height: 5px; border-radius: 3px; background: var(--line2); transition: background .15s, width .15s; }
+.sheet.sizing .sheet-grab i { background: var(--faint); width: 52px; }
+.sheet-pct { position: absolute; right: 14px; top: 5px; font: 10.5px var(--mono); color: var(--dim); opacity: 0; transition: opacity .15s; }
+.sheet.sizing .sheet-pct { opacity: 1; }
+.sheet-notes { flex: none; min-width: 0; padding: 0 14px; }
+#chat-mic-err, #chat-send-err { padding: 0 2px 6px; font-size: 12px; color: var(--danger); }
+#chat-send-err.sync { color: var(--dim); }
+
+.sheet-shell { flex: 1; min-height: 0; display: grid; align-items: center; column-gap: 8px; padding: 0 12px 10px; cursor: text; }
+#chat[data-compact="1"] .sheet-shell {
+  grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 4px;
+  grid-template-areas: "attach field mic send";
+}
+#chat[data-compact="0"] .sheet-shell {
+  grid-template-columns: var(--ctl) minmax(0, 1fr) auto minmax(0, 1fr) var(--ctl);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: "atts atts atts atts atts" "field field field field field" "attach wl mic wr send";
+}
+#chat-atts { grid-area: atts; }
+.sheet-field { grid-area: field; }
+.sheet-attach, .dict-discard { grid-area: attach; }
+.sheet-wing.wl { grid-area: wl; }
+.sheet-wing.wr { grid-area: wr; }
+.sheet-mic { grid-area: mic; }
+.sheet-send { grid-area: send; }
+
+/* the controls */
+.sheet-btn {
+  flex: none; width: var(--ctl); height: var(--ctl); border-radius: calc(var(--ctl) / 2);
+  display: inline-flex; align-items: center; justify-content: center; color: var(--dim);
+  transition: background .15s, color .15s, transform .1s, opacity .15s;
+}
+.sheet-btn:active { transform: scale(.93); }
+.sheet-btn:disabled { opacity: .4; pointer-events: none; }
+.sheet-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sheet-btn.tonal { background: var(--accent-soft); color: var(--accent); }
+.sheet-btn.solid { background: var(--accent); color: #06222f; }
+.sheet-ic { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.sheet-btn.solid .sheet-ic { stroke-width: 2.4; }
+@media (hover: hover) {
+  .sheet-btn.ghost:hover { background: var(--panel2); color: var(--text); }
+  .sheet-btn.tonal:hover { background: rgba(88, 182, 255, .2); }
+  .sheet-btn.solid:hover { background: #7cc6ff; }
+  .sheet-grab:hover i { background: var(--faint); width: 52px; }
+}
+/* ↑ has nothing to send — except during a take, when it ends the take */
+#chat[data-cansend="0"]:not([data-mic="rec"], [data-mic="failed"]) .sheet-send { background: var(--panel3); color: var(--faint); pointer-events: none; }
+#chat[data-mic="busy"] :is(.sheet-mic, .sheet-send) { opacity: .4; pointer-events: none; }
+.sheet-send.sending { animation: send-pulse .8s ease-in-out infinite; }
+@keyframes send-pulse { 50% { opacity: .35; } }
+/* the mic: one of four in the resting row, the big centre button once the sheet
+   opens. Between the tap and the browser handing over the microphone it pulses;
+   during a take it is ■. */
+.sheet-mic { flex-direction: column; gap: 2px; }
+.sheet-mic.busy { animation: send-pulse 1s ease-in-out infinite; }
+.sheet-cap { display: none; font-size: 9px; font-weight: 700; letter-spacing: .09em; }
+.sheet-ic.i-stop { display: none; fill: currentColor; stroke: none; }
+#chat[data-compact="0"] .sheet-mic { width: 58px; height: 58px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(88, 182, 255, .35); }
+#chat[data-compact="0"] .sheet-mic .i-mic { width: 25px; height: 25px; }
+#chat:is([data-mic="rec"], [data-mic="failed"]) .sheet-mic { background: var(--danger); color: #fff; box-shadow: none; }
+#chat[data-mic="rec"] .sheet-mic { animation: dict-ring 1.6s ease-out infinite; }
+#chat:is([data-mic="rec"], [data-mic="failed"]) .sheet-mic .i-mic { display: none; }
+#chat:is([data-mic="rec"], [data-mic="failed"]) .sheet-mic .i-stop { display: block; width: 15px; height: 15px; }
+#chat:is([data-mic="rec"], [data-mic="failed"]) .sheet-mic .sheet-cap { display: block; }
+@keyframes dict-ring { from { box-shadow: 0 0 0 0 rgba(239, 100, 97, .45); } to { box-shadow: 0 0 0 12px rgba(239, 100, 97, 0); } }
+/* ✕ stands where attach stood for as long as there is a take to throw away */
+#chat:is([data-mic="rec"], [data-mic="busy"], [data-mic="failed"]) .sheet-attach { display: none; }
+.dict-discard { color: var(--danger); }
+
+/* one text, two layers: the textarea he types in, and a mirror that shows a
+   take arriving at the caret. Same box, same type — a piece does not move or
+   change size as it lands. */
+.sheet-field { position: relative; min-width: 0; display: flex; align-self: stretch; }
+#chat[data-compact="0"] .sheet-field { padding: 0 4px 4px; }
+#chat-input, .dict-mirror {
+  width: 100%; min-height: var(--ctl); margin: 0; padding: calc((var(--ctl) - var(--lh)) / 2) 4px;
+  font-family: var(--sans); font-size: var(--fs); line-height: var(--lh); letter-spacing: -.008em;
+  color: var(--text); background: transparent; border: 0; border-radius: 0; outline: 0; resize: none;
+  overflow-y: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere;
+  scrollbar-width: none; -webkit-appearance: none; appearance: none;
+}
+#chat-input::-webkit-scrollbar, .dict-mirror::-webkit-scrollbar { display: none; }
+#chat-input::placeholder { color: var(--faint); opacity: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#chat-input.send-fail { box-shadow: inset 0 -2px 0 var(--danger); }
+.dict-mirror { position: relative; cursor: text; }   /* the caret's offsetTop is measured from here (mic.js follow()) */
+/* While a take is on screen the textarea stays in the page, unseen — never
+   display:none — so ■ can hand it the keyboard inside the tap. */
+#chat:not([data-mic="idle"]) #chat-input { position: absolute; inset: 0; height: 100% !important; opacity: 0; pointer-events: none; }
+#chat[data-fill="1"] :is(#chat-input, .dict-mirror) { height: 100% !important; max-height: none !important; }
+.dict-live { color: #a8d7ff; }
+.dict-hint { color: var(--faint); }
+#chat[data-mic="busy"] .dict-live { opacity: .5; }
+.dict-caret {
+  display: inline-block; width: 2px; height: 1.05em; margin: 0 1px -0.16em;
+  background: var(--accent); border-radius: 1px; animation: dict-blink 1s steps(2, jump-none) infinite;
+}
+#chat:is([data-mic="busy"], [data-mic="failed"], [data-mic="done"]) .dict-caret { display: none; }
+@keyframes dict-blink { to { opacity: 0; } }
+/* the piece that just landed, for the moment it takes to see where it went */
+.dict-live.dict-landed { color: inherit; border-radius: 5px; padding: 1px 0; background: rgba(88, 182, 255, .26); animation: dict-landed 1.4s ease-out forwards; }
+@keyframes dict-landed { 60% { background: rgba(88, 182, 255, .26); } to { background: transparent; } }
+
+/* either side of the mic: the waveform while he speaks (the newest bar next to
+   the button), then the clock, then what the engine is doing, in words */
+.sheet-wing { min-width: 0; height: 58px; display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; color: var(--dim); }
+#chat[data-compact="1"] :is(#chat-atts, .sheet-wing) { display: none; }
+.sheet-wing > * { display: none; }
+#chat[data-mic="rec"] .dict-wave { display: flex; }
+#chat[data-mic="rec"] :is(.dict-dot, .dict-clock), #chat[data-mic="busy"] .dict-spin { display: block; }
+#chat:is([data-mic="busy"], [data-mic="failed"], [data-mic="done"]) .dict-status { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#chat[data-mic="failed"] .dict-status { color: var(--danger); }
+#chat[data-mic="done"] .dict-status { color: var(--ok); }
+#chat[data-mic="done"] .dict-status::before { content: "✓ "; font-weight: 700; }
+.dict-wave { flex: 1; min-width: 0; height: 26px; align-items: center; gap: 3px; overflow: hidden; }
+.wl .dict-wave { justify-content: flex-end; }
+.dict-bar-i { flex: none; width: 3px; height: 100%; border-radius: 2px; background: var(--accent); transform: scaleY(.08); transition: transform .09s linear; }
+.dict-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: dict-pulse 1.2s ease-in-out infinite; }
+@keyframes dict-pulse { 50% { opacity: .35; } }
+.dict-clock { flex: none; font: 500 13px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
+.dict-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line2); border-top-color: var(--accent); animation: dict-spin .7s linear infinite; }
+@keyframes dict-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .sheet { transition: none; }
+  .dict-dot, .dict-caret, .dict-live.dict-landed, #chat[data-mic="rec"] .sheet-mic { animation: none; }
+  .dict-bar-i { transition: none; }
+}
+
+/* slash-command autocomplete — floats just above the sheet */
 #chat-slash {
   position: absolute; bottom: calc(100% + 4px); left: 10px; right: 10px; z-index: 30;
   display: flex; flex-direction: column; max-height: 190px; overflow-y: auto;
@@ -257,8 +423,7 @@ body.resizing { user-select: none; cursor: col-resize; }
   box-shadow: 0 8px 24px rgba(0, 0, 0, .45); padding: 4px;
 }
 /* left-aligned rows on the dark panel; explicit bg/color/justify override the
-   generic `.composer button` rule (bright accent2 fill, centered) these buttons
-   would otherwise inherit — that was the unreadable bright-blue-unselected bug */
+   sheet's own button rules, so a row never wears a control's fill */
 #chat-slash .slash-it {
   display: flex; align-items: baseline; gap: 10px; width: 100%; min-width: 0;
   text-align: left; justify-content: flex-start;
@@ -270,131 +435,20 @@ body.resizing { user-select: none; cursor: col-resize; }
 #chat-slash .slash-it.on { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 #chat-slash .sn { font-family: var(--mono); color: var(--accent); flex: none; }
 #chat-slash .sd { color: var(--dim); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The box he edits in is set LARGER than the text he reads (.msg is 15px): a
-   caret is placed between two letters, and between dictated pieces he places
-   it a lot. 18px here, 20px on a phone (the mobile block) — the dictation view
-   (.dict-text) is the same size, so a piece does not change size as it lands.
-   max-height is six lines of it; chat.js autoGrow() carries the same number. */
-.composer textarea {
-  flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-  padding: 10px 14px; font-size: 18px; outline: none; resize: none; max-height: 200px;
-  overflow-y: auto; line-height: 1.5; transition: border-color .15s;
-}
-.composer textarea:focus { border-color: var(--accent2); }
-.composer button {
-  flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--accent2); color: #eaf6ff;
-  font-size: 14px; display: flex; align-items: center; justify-content: center; transition: background .15s;
-}
-.composer button:hover { background: var(--accent); color: #06222f; }
-.composer button:disabled { pointer-events: none; }
-.composer button.sending { animation: send-pulse 1s ease-in-out infinite; }
-@keyframes send-pulse { 50% { opacity: .35; } }
-.composer textarea.send-fail { border-color: var(--danger); }
-.composer.drag { outline: 2px dashed var(--accent2); outline-offset: -4px; border-radius: 10px; }
-.composer-attach {
-  flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--panel2);
-  border: 1px solid var(--line); color: var(--dim); font-size: 15px;
-  display: flex; align-items: center; justify-content: center; transition: color .15s, border-color .15s, background .15s;
-}
-.composer-attach:hover { color: var(--accent); border-color: var(--accent2); }
-.composer-attach:disabled { opacity: .4; pointer-events: none; }
-/* the microphone wears the attach button's look; it only pulses for the moment
-   between the tap and the browser handing over the microphone. */
-.composer-mic.busy { color: var(--accent); animation: send-pulse 1s ease-in-out infinite; }
-
-/* ---------- dictation (mic.js) ----------
-   While he speaks the chat panel IS the text. The view covers #chat (which is
-   position:relative) and is sized against it, never the viewport: on a desktop
-   the chat is a side panel. Four bands over a scrim — status, text, a line of
-   bad news, controls — and the text band's floor is half the panel. */
-.dict {
-  position: absolute; inset: 0; z-index: 30; display: grid;
-  grid-template-rows: minmax(0, 1fr) auto minmax(50%, 6fr) auto auto;
-  background: rgba(5, 8, 12, .78); outline: none;
-}
-.dict[hidden] { display: none; }
-.dict-head, .dict-text, .dict-note, .dict-bar { background: var(--panel); min-width: 0; }
-.dict-head {
-  display: flex; align-items: center; gap: 9px; padding: 6px 6px 2px 18px;
-  border-top: 1px solid var(--line2); border-radius: 16px 16px 0 0;
-  box-shadow: 0 -12px 32px rgba(0, 0, 0, .45);
-}
-.dict-dot {
-  flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--danger);
-  animation: dict-pulse 1.4s ease-in-out infinite;
-}
-.dict-status { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: .9px; color: var(--dim); }
-.dict-clock { flex: 1; font-family: var(--mono); font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; }
-.dict-text {
-  overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
-  padding: 10px 18px 16px; font-size: 18px; line-height: 1.5; color: var(--text);
-  white-space: pre-wrap; overflow-wrap: anywhere;
-  position: relative;   /* the caret's offsetTop is measured from here (mic.js follow()) */
-}
-/* what was already in the composer, either side of where the words are landing */
-.dict-draft { color: var(--dim); }
-.dict-hint { color: var(--faint); }
-.dict-hint[hidden] { display: none; }
-.dict-caret {
-  display: inline-block; width: 2px; height: 1.05em; margin: 0 3px -3px 2px;
-  background: var(--accent); animation: dict-blink 1s steps(2, start) infinite;
-}
-.dict-note { padding: 0 18px 8px; font-size: 12.5px; color: var(--danger); }
-.dict-note[hidden] { display: none; }
-.dict-bar {
-  display: flex; align-items: center; gap: 12px;
-  padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line);
-}
-.dict-wave { flex: 1; min-width: 0; height: 40px; display: flex; align-items: center; justify-content: space-between; overflow: hidden; }
-.dict-bar-i {
-  flex: none; width: 3px; height: 36px; border-radius: 2px; background: var(--accent);
-  transform: scaleY(.08); transition: transform .09s linear;
-}
-/* every target is a thumb's width: 44px is the floor, the two that end a take
-   are bigger than that */
-.dict-btn {
-  flex: none; min-width: 44px; min-height: 44px; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 1px; border-radius: 14px;
-  transition: background .15s, color .15s, border-color .15s, opacity .15s;
-}
-.dict-btn:disabled { opacity: .35; pointer-events: none; }
-.dict-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.dict-ico { font-size: 17px; line-height: 1; }
-.dict-cap { font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: .7px; }
-.dict-discard { color: var(--dim); border-radius: 50%; }
-.dict-discard:hover { color: var(--danger); background: var(--danger-soft); }
-.dict-stop, .dict-send { width: 60px; height: 52px; }
-.dict-stop { background: var(--panel3); border: 1px solid var(--line2); color: var(--text); }
-.dict-stop:hover { border-color: var(--accent2); color: var(--accent); }
-.dict-send { background: var(--accent); color: #06222f; }
-.dict-send:hover { background: #7cc6ff; }
-/* the engine is reading the whole take: the waveform rests, the status breathes */
-.dict[data-state="finalizing"] .dict-dot { background: var(--accent); }
-.dict[data-state="finalizing"] .dict-status { color: var(--accent); animation: send-pulse 1s ease-in-out infinite; }
-.dict[data-state="finalizing"] .dict-bar-i, .dict[data-state="failed"] .dict-bar-i { background: var(--line2); }
-.dict[data-state="finalizing"] .dict-caret, .dict[data-state="failed"] .dict-caret { display: none; }
-.dict[data-state="failed"] .dict-dot { animation: none; }
-.dict[data-state="failed"] .dict-status { color: var(--danger); }
-@keyframes dict-pulse { 50% { opacity: .3; transform: scale(.8); } }
-@keyframes dict-blink { to { visibility: hidden; } }
-@media (prefers-reduced-motion: reduce) {
-  .dict-dot, .dict-caret, .dict[data-state="finalizing"] .dict-status { animation: none; }
-  .dict-bar-i { transition: none; }
-}
-#chat-mic-err { flex: none; padding: 0 12px 8px; font-size: 12px; color: var(--danger); }
-#chat-send-err {
-  flex: none; padding: 6px 12px 0; font-size: 12px; color: var(--danger);
-}
-#chat-send-err.sync { color: var(--dim); }
-/* pending-attachment chips (composer, before send) */
-#chat-atts { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 0; }
+/* files staged for the next message: removable chips, inside the sheet */
+#chat-atts { display: flex; flex-wrap: wrap; gap: 6px; padding: 5px 4px 3px; max-height: 96px; overflow-y: auto; cursor: default; }
 .att-chip {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 3px 6px 3px 9px; font-size: 12px;
+  display: inline-flex; align-items: center; gap: 7px; max-width: 100%;
+  background: var(--panel2); border: 1px solid var(--line2); border-radius: 10px; padding: 4px 3px 4px 4px; font-size: 12.5px;
 }
-.att-chip-nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
-.att-chip-sz { color: var(--faint); font-size: 11px; font-family: var(--mono); flex: none; }
-.att-chip-x { flex: none; color: var(--dim); font-size: 12px; padding: 0 3px; line-height: 1; }
+.att-chip-th {
+  flex: none; width: 26px; height: 26px; border-radius: 6px; background: linear-gradient(135deg, #2a5478, #14273a);
+  display: grid; place-items: center; color: #bfe1ff; font: 600 8px var(--mono);
+}
+.att-chip-nm { min-width: 0; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-chip-sz { flex: none; color: var(--faint); font: 11px var(--mono); }
+.att-chip-x { flex: none; width: 30px; height: 30px; margin: -3px 0; border-radius: 50%; display: grid; place-items: center; color: var(--dim); }
+.att-chip-x .sheet-ic { width: 13px; height: 13px; }
 .att-chip-x:hover { color: var(--danger); }
 
 /* message attachments (in the feed) */
@@ -1624,7 +1678,7 @@ a.a-uri { color: var(--accent); }
    the file screen is up */
 #chat-quote {
   flex: none; display: flex; align-items: center; gap: 8px; min-width: 0;
-  margin: 8px 12px 0; padding: 6px 9px; font-size: 11.5px;
+  margin: 0 0 8px; padding: 6px 9px; font-size: 11.5px;
   background: var(--panel2); border: 1px solid var(--line2); border-left: 3px solid var(--accent);
   border-radius: 7px;
 }
@@ -1687,7 +1741,7 @@ a.a-uri { color: var(--accent); }
      blows up the whole layout. Force every focusable text input to 16px on
      mobile so focus never triggers a zoom (the accessible fix; the viewport
      maximum-scale is only a secondary guard). */
-  #filter, .composer textarea, #lp-input, #nc-name, #nc-body, #nc-type, #nc-owner, #lt-name, #ls-voice, #ls-prefix, #dt-body-input { font-size: 16px; }
+  #filter, #lp-input, #nc-name, #nc-body, #nc-type, #nc-owner, #lt-name, #ls-voice, #ls-prefix, #dt-body-input { font-size: 16px; }
   #layout { flex-direction: column; min-height: 0; }
   /* each view fills the space above the tab bar and owns its own scroll region */
   #chat { width: 100%; flex: 1; min-height: 0; border-right: none; display: none; }
@@ -1730,17 +1784,22 @@ a.a-uri { color: var(--accent); }
   #notif-panel { top: 48px; }
   #settings-panel { top: 48px; }
   /* #tabs above is the bottom-most element of the phone column and already pads
-     by the home-indicator inset, so the composer sitting on top of it must not
-     pad by it a second time — that was the dead band. (The base rule keeps the
-     inset for wide screens, where #tabs is hidden and the composer is the
+     by the home-indicator inset, so the sheet sitting on top of it must not pad
+     by it a second time — that was the dead band. (The base rule keeps the
+     inset for wide screens, where #tabs is hidden and the sheet is the
      bottom-most thing on the page.) */
-  .composer { padding-bottom: 10px; }
-  /* the same band, the same reason: the dictation controls stand where the
-     composer stood */
-  .dict-bar { padding-bottom: 12px; }
+  .sheet { padding-bottom: 0; }
   /* a thumb places the caret here: the editing text is bigger still on a phone
      (and, being ≥16px, is also past the size where iOS zooms on focus) */
-  .composer textarea, .dict-text { font-size: 20px; }
+  #chat { --fs: 20px; --lh: 28px; }
+  /* The keyboard is up (sheet.js followViewport). iOS does not resize the page
+     for it — it slides the page up under a shorter viewport — so the page is
+     pinned to what is actually visible: the header stays in sight, the sheet
+     sits on the keyboard, and the Chat/Board row steps out of the way. Only in
+     the chat, and only while the keyboard is up: at rest the column keeps the
+     100dvh / 100vh it has always had. */
+  body[data-view="chat"][data-kb="1"] { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh); }
+  body[data-view="chat"][data-kb="1"] #tabs { display: none; }
   /* position:fixed (speech.js), so unlike the composer this does not sit on top of
      #tabs in flow — it has to clear a tab bar whose own height grows with the
      inset, which is why the inset belongs here too. `body ` outranks the module's
