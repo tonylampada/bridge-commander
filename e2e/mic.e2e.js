@@ -191,6 +191,31 @@ async function scenario(browser, base, engine, label, contextOpts) {
     assert.strictEqual((await flags(page)).compact, '1');
   });
 
+  await step(label + ': the feed follows the sheet for a reader at the newest message, and leaves one who scrolled up where he was', async () => {
+    const feed = () => page.evaluate(() => { const f = document.getElementById('chat-feed'); return { top: Math.round(f.scrollTop), gap: Math.round(f.scrollHeight - f.scrollTop - f.clientHeight) }; });
+    assert.strictEqual((await feed()).gap, 0);
+    await tapGrab(page);                                 // the sheet takes 60% of the panel
+    assert.strictEqual((await feed()).gap, 0);           // still on the newest message
+    await tapGrab(page);
+    assert.strictEqual((await feed()).gap, 0);
+    // he scrolls up to read
+    await page.evaluate(() => { document.getElementById('chat-feed').scrollTop -= 400; });
+    await page.waitForTimeout(150);
+    const reading = await feed();
+    assert.ok(reading.gap >= 300, 'scrolled up');
+    await tapGrab(page);
+    assert.strictEqual((await feed()).top, reading.top); // the sheet moved; his place did not
+    await tapGrab(page);
+    assert.strictEqual((await feed()).top, reading.top);
+    // back at the bottom, he is following again
+    await page.evaluate(() => { const f = document.getElementById('chat-feed'); f.scrollTop = f.scrollHeight; });
+    await page.waitForTimeout(150);
+    await tapGrab(page);
+    assert.strictEqual((await feed()).gap, 0);
+    await tapGrab(page);
+    assert.strictEqual((await flags(page)).compact, '1');
+  });
+
   await step(label + ': attach — a removable chip in the sheet' + (phone ? '' : ', from the picker and from a drop'), async () => {
     await page.setInputFiles('#chat-file', { name: 'notes.pdf', mimeType: 'application/pdf', buffer: Buffer.from('pdf') });
     await page.waitForSelector('#chat-atts .att-chip');
