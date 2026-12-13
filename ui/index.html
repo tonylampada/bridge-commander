@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>bridge command</title>
 <link rel="icon" type="image/png" sizes="32x32" href="/ui/img/favicon-32.png">
 <link rel="apple-touch-icon" href="/ui/img/icon-180.png">
@@ -43,6 +43,7 @@
 <link rel="modulepreload" href="/ui/js/chatmem.js">
 <link rel="modulepreload" href="/ui/js/slash.js">
 <link rel="modulepreload" href="/ui/js/mic.js">
+<link rel="modulepreload" href="/ui/js/sheet.js">
 <link rel="modulepreload" href="/ui/js/ltpage.js">
 <link rel="modulepreload" href="/ui/js/filepane.js">
 <link rel="modulepreload" href="/ui/js/fileedit.js">
@@ -73,6 +74,14 @@
 <!-- /modulepreload -->
 </head>
 <body>
+<!-- the composer's icons (sheet.js, mic.js): one sprite, drawn with currentColor -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 11a7 7 0 0 1-14 0M12 18v4M8.5 22h7"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+</defs></svg>
 
 <header id="topbar">
   <h1 id="b-title">bridge command</h1>
@@ -187,7 +196,7 @@
 
 <main id="layout">
   <!-- chat: left, full height, always open on desktop -->
-  <section id="chat">
+  <section id="chat" data-mic="idle" data-compact="1" data-manual="0" data-fill="0" data-cansend="0">
     <div id="chat-head">
       <button id="chat-back" hidden>←</button>
       <!-- lieutenant switcher trigger: the current lieutenant's face + name +
@@ -207,24 +216,35 @@
          model, context bar, unread/owed) + the ＋ lieutenant row -->
     <div id="lt-switcher" role="listbox" hidden></div>
     <div id="chat-feed"></div>
-    <div id="chat-send-err" hidden></div>
-    <div id="chat-atts" hidden></div>
-    <!-- file context: while a file screen is open, this says which file (and
-         which lines, when something is selected) rides along with every
-         message sent from here — see chat.js refreshQuote -->
-    <div id="chat-quote" hidden></div>
-    <form id="chat-form" class="composer">
+    <!-- the composer: a bottom sheet (sheet.js). One field for the keyboard
+         and the voice; mic.js adds the microphone, ✕ and the waveform to the
+         control grid when the board has a transcription engine. Its state is
+         data-* on #chat, and app.css lays it out from there. -->
+    <form id="chat-form" class="sheet">
+      <div id="chat-grab" class="sheet-grab" title="drag to resize · tap to toggle"><i></i><span id="chat-grab-pct" class="sheet-pct"></span></div>
       <!-- slash-command autocomplete: opens when the composer holds a single
            leading-"/" token; fed by /api/commands for the current chat target -->
       <div id="chat-slash" hidden></div>
       <input id="chat-file" type="file" multiple hidden>
-      <button type="button" id="chat-attach" class="composer-attach" title="attach files (images & any type)">📎</button>
-      <textarea id="chat-input" rows="1" placeholder="message your lieutenant…" autocomplete="off"></textarea>
-      <button type="submit" title="send">➤</button>
+      <div class="sheet-notes">
+        <div id="chat-send-err" hidden></div>
+        <!-- dictation's one line of bad news (microphone refused, engine down).
+             mic.js writes it; the next keystroke in the composer clears it. -->
+        <div id="chat-mic-err" hidden></div>
+        <!-- file context: while a file screen is open, this says which file (and
+             which lines, when something is selected) rides along with every
+             message sent from here — see chat.js refreshQuote -->
+        <div id="chat-quote" hidden></div>
+      </div>
+      <div id="chat-shell" class="sheet-shell">
+        <div id="chat-atts" hidden></div>
+        <div id="chat-field" class="sheet-field">
+          <textarea id="chat-input" rows="1" placeholder="message your lieutenant…" autocomplete="off" autocapitalize="sentences"></textarea>
+        </div>
+        <button type="button" id="chat-attach" class="sheet-btn ghost sheet-attach" title="attach files (images & any type)" aria-label="attach files"><svg class="sheet-ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-clip"/></svg></button>
+        <button type="submit" id="chat-send" class="sheet-btn solid sheet-send" title="send" aria-label="send"><svg class="sheet-ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-up"/></svg></button>
+      </div>
     </form>
-    <!-- dictation's one line of bad news (microphone refused, engine down).
-         mic.js writes it; the next keystroke in the composer clears it. -->
-    <div id="chat-mic-err" hidden></div>
     <div class="pane-resize" id="chat-resize" title="drag to resize · double-click to reset"></div>
   </section>
 

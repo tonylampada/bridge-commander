@@ -140,3 +140,35 @@ test('a drag to working becomes a start-order (pendingOrder, no move)', async ()
   assert.strictEqual(card.column, 'backlog', 'order does not move the card');
   assert.strictEqual(card.pendingOrder.kind, 'start-order');
 });
+
+// --stt with a url: the composer's microphone has a real engine behind it, so
+// dictation can be driven end to end in the playground.
+test('--stt URL: /api/config claims an engine and /api/stt/* is served from it', async () => {
+  const seen = [];
+  const engine = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, body });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ text: 'olá' }));
+    });
+  });
+  await new Promise((resolve) => engine.listen(0, '127.0.0.1', resolve));
+  const withStt = createDevServer({ sttUrl: 'http://127.0.0.1:' + engine.address().port + '/' });
+  await new Promise((resolve) => withStt.server.listen(0, '127.0.0.1', resolve));
+  const at = 'http://127.0.0.1:' + withStt.server.address().port;
+  try {
+    assert.strictEqual((await (await fetch(at + '/api/config')).json()).stt, true);
+    const r = await fetch(at + '/api/stt/transcribe?x=1', { method: 'POST', body: 'AUDIO' });
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(await r.json(), { text: 'olá' });
+    assert.deepStrictEqual(seen, [{ method: 'POST', url: '/transcribe?x=1', body: 'AUDIO' }]);
+  } finally {
+    await withStt.stop();
+    await new Promise((resolve) => engine.close(resolve));
+  }
+  // and without the flag there is neither: the playground's default is unchanged
+  assert.strictEqual((await getJson('/api/config')).stt, undefined);
+  assert.strictEqual((await fetch(base() + '/api/stt/transcribe', { method: 'POST', body: 'x' })).status, 404);
+});

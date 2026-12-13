@@ -10,14 +10,16 @@
 // It never touches server/server.js or any real workspace state. It binds
 // loopback by default and a SPECIFIC address on request — never all interfaces.
 //
-//   node dev/ui-server.js [--port N] [--host ADDR] [--tts URL] [--stt] [--usage DIR]  (default 4790)
+//   node dev/ui-server.js [--port N] [--host ADDR] [--tts URL] [--stt [URL]] [--usage DIR]  (default 4790)
 //
 // --usage points 📊 at an index a real run built (`node server/usage.js index`
 // writes <ws>/.bridge-commander/usage/): the page then shows real numbers. Read
 // only — the playground never indexes. Without it the usage screen is empty.
 //
 // --stt makes /api/config claim a transcription engine, so the composer mounts its
-// microphone — enough to photograph the phone layout; nothing transcribes here.
+// microphone — enough to photograph the phone layout; nothing transcribes. Given
+// an engine's URL (--stt http://127.0.0.1:8878) it also serves /api/stt/* from
+// that engine through the real server's proxy, so dictation works end to end.
 //
 // --tts is the one thing the playground cannot fake: speech needs a real engine,
 // so the fixture's config block points at one when it is given a url, and the
@@ -30,6 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { SSE_HEADERS } = require(path.join(__dirname, '..', 'server', 'sse.js'));
+const { proxyStt } = require(path.join(__dirname, '..', 'server', 'sttproxy.js'));
 
 const UI_DIR = path.join(__dirname, '..', 'ui');
 const FIX_DIR = path.join(__dirname, 'fixtures');
@@ -87,7 +90,8 @@ const MIME = {
 
 function createDevServer(opts) {
   const ttsUrl = (opts && opts.ttsUrl) || '';
-  const stt = !!(opts && opts.stt);
+  const sttUrl = String((opts && opts.sttUrl) || '').replace(/\/+$/, '');
+  const stt = !!(opts && opts.stt) || !!sttUrl;
   const base = Date.now();
   const BOOT_ID = 'dev-' + process.pid + '-' + base;
 
@@ -457,6 +461,9 @@ function createDevServer(opts) {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
     const route = req.method + ' ' + p;
+    // The one engine the playground reaches itself: the microphone only opens
+    // on this origin, so the browser cannot be sent to the engine directly.
+    if (sttUrl && p.startsWith('/api/stt/')) return proxyStt(req, res, sttUrl, p.slice('/api/stt'.length) + url.search);
     try {
       // ----- ui -----
       if (route === 'GET /') return serveStatic(res, 'index.html');
@@ -474,7 +481,7 @@ function createDevServer(opts) {
         const cfg = { voices: null };
         if (ttsUrl) cfg.tts = { enabled: true, url: ttsUrl, lang: 'pt', voice: null, params: {} };
         // --stt only claims an engine, which is all the composer's microphone reads;
-        // there is no transcription behind it here.
+        // there is transcription behind it only when it was given the engine's url.
         if (stt) cfg.stt = true;
         return sendJson(res, 200, cfg);
       }
@@ -911,13 +918,14 @@ if (require.main === module) {
   let host = '';
   let ttsUrl = '';
   let stt = false;
+  let sttUrl = '';
   let usageDir = '';
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--port') port = parseInt(argv[++i], 10);
     else if (argv[i] === '--host') host = String(argv[++i] || '').trim();
     else if (argv[i] === '--tts') ttsUrl = String(argv[++i] || '').trim();
-    else if (argv[i] === '--stt') stt = true;
+    else if (argv[i] === '--stt') { stt = true; if (/^https?:\/\//.test(argv[i + 1] || '')) sttUrl = argv[++i]; }
     else if (argv[i] === '--usage') usageDir = path.resolve(String(argv[++i] || ''));
   }
   if (!Number.isInteger(port) || port <= 0) { console.error('bad --port'); process.exit(1); }
@@ -927,7 +935,7 @@ if (require.main === module) {
   const LOOPBACKS = ['127.0.0.1', 'localhost', '::1'];
   const BIND_HOST = host || '127.0.0.1';
   if (ttsUrl && !/^https?:\/\//.test(ttsUrl)) { console.error('bad --tts (want http://host:port)'); process.exit(1); }
-  const { server } = createDevServer({ ttsUrl, stt, usageDir });
+  const { server } = createDevServer({ ttsUrl, stt, sttUrl, usageDir });
   server.on('error', (e) => { console.error('server error: ' + e.message); process.exit(1); });
   server.listen(port, BIND_HOST, () => {
     console.log('[dev-playground] http://' + BIND_HOST + ':' + port + '  (fixture board, nothing persists)');

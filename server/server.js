@@ -4840,6 +4840,27 @@ const server = http.createServer(async (req, res) => {
     // runEmails + runTeam do not let in — so it shows no button. Absent everywhere else:
     // the answer is what it always was.
     if (route === 'GET /api/config') return sendJson(res, 200, Object.assign(userConfig(), await runRefusal(req, runAccess()) ? { run: false } : {}));
+    if (route === 'POST /api/mic/log') {
+      if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+        return sendJson(res, 415, { error: 'expected JSON' });
+      }
+      let batch;
+      try { batch = JSON.parse(await readBodyUpto(req, 16384)); }
+      catch (e) { return sendJson(res, e.code === 413 ? 413 : 400, { error: 'invalid mic log' }); }
+      const { ui, page, events } = batch || {};
+      const label = (v) => typeof v === 'string' && /^[a-z0-9-]{1,48}$/.test(v);
+      if (!label(ui) || !label(page) || !Array.isArray(events) || !events.length || events.length > 24 ||
+          !events.every((e) => Number.isSafeInteger(e?.seq) && Number.isSafeInteger(e.at) &&
+            label(e.state) && typeof e.msg === 'string' && e.msg.length <= 180)) {
+        return sendJson(res, 400, { error: 'invalid mic log' });
+      }
+      const ts = new Date().toISOString();
+      const ua = (req.headers['user-agent'] || '').slice(0, 384);
+      const rows = events.map(({ seq, at, state, msg }) => JSON.stringify({ ts, ua, ui, page, seq, at, state, msg }));
+      await fs.promises.appendFile(path.join(STATE_DIR, 'miclog.jsonl'), rows.join('\n') + '\n', { mode: 0o600 });
+      res.writeHead(204);
+      return res.end();
+    }
     // ----- the TTS engine, on the board's own origin -----
     // Any method, any path under the prefix, streamed both ways. No engine
     // configured means no route at all: this falls through to the ordinary 404
