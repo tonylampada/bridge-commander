@@ -715,6 +715,7 @@ const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac)$/i;
 const isAudioMime = (m) => /^audio\//.test(String(m || ''));
 const PDF_EXT = /\.pdf$/i;
 const isPdfMime = (m) => /^application\/pdf\b/.test(String(m || ''));
+const isHtmlMime = (m) => /^text\/html\b/.test(String(m || ''));
 const TEXT_EXT = /\.(md|markdown|txt|log|json|ya?ml|csv|js|ts|py|sh|css|html?)$/i;
 // Known binaries — never worth a text preview; offer a download straight away.
 const BIN_EXT = /\.(zip|gz|tgz|tar|xlsx?|docx?|pptx?|bin|exe|dmg|iso|woff2?|ttf|otf|parquet|pkl|npz|so|dll|wasm|class|jar)$/i;
@@ -728,11 +729,15 @@ export async function openAttachment(att) {
   const showImage = () => { avBody.hidden = true; avImgWrap.hidden = false; avImg.src = url; avImg.alt = name; };
   const showVideo = () => { avBody.hidden = true; avVideoWrap.hidden = false; avVideo.src = url; };
   const showAudio = () => { avBody.hidden = true; avAudioWrap.hidden = false; avAudio.src = url; };
+  // An HTML page renders, like an html card artifact. The serve's
+  // `CSP: sandbox` keeps an uploaded page's scripts off the board's origin.
+  const showHtml = () => { avBody.hidden = true; avFrame.hidden = false; avFrame.src = url; avModal.classList.add('expanded'); };
   const showText = (text) => {
     if (isMdArtifact(att, name)) showMarkdown(text);
     else { avBody.className = ''; avBody.textContent = text; avCopyable(text); }
   };
-  const mime = String(att.mime || '');
+  // octet-stream says nothing: let the name decide, then the served type.
+  const mime = att.mime === 'application/octet-stream' ? '' : String(att.mime || '');
   // Decide from mime/extension when possible; a promoted artifact carries only
   // {uri, label}, so its mime may be unknown — then consult the served
   // Content-Type before falling back to a download.
@@ -740,6 +745,7 @@ export async function openAttachment(att) {
   if (isVideoMime(mime) || (!mime && VIDEO_EXT.test(name))) return showVideo();
   if (isAudioMime(mime) || (!mime && AUDIO_EXT.test(name))) return showAudio();
   if (isPdfMime(mime) || PDF_EXT.test(name)) return showPdf(url);
+  if (isHtmlMime(mime) || (!mime && HTML_EXT.test(name))) return showHtml();
   if (TEXTY_MIME.test(mime) || (!mime && TEXT_EXT.test(name))) {
     avBody.textContent = 'loading…';
     try {
@@ -761,6 +767,7 @@ export async function openAttachment(att) {
     if (isVideoMime(ct)) return showVideo();
     if (isAudioMime(ct)) return showAudio();
     if (isPdfMime(ct)) return showPdf(url);
+    if (isHtmlMime(ct)) return showHtml();
     if (TEXTY_MIME.test(ct)) return showText(await r.text());
     avBody.textContent = 'No inline preview for this file type. Use ⬇ to download.';
   } catch (e) { avBody.textContent = '⚠ no preview — ' + e.message + ' (use ⬇ to download)'; }

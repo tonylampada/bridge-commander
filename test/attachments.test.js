@@ -292,3 +292,53 @@ test('card artifact add normalizes a bare path to a file:// uri', async () => {
     await s.stop();
   }
 });
+
+test('an mp3 attachment answers Range with 206, so iOS Safari plays and seeks it', async () => {
+  const s = await startServerWithLieutenant();
+  try {
+    const bytes = Buffer.alloc(300, 7);
+    const up = await s.api('POST', '/api/attachments', { name: 'reply.mp3', mime: 'audio/mpeg', dataBase64: bytes.toString('base64') });
+    const r = await fetch(s.base + '/api/attachments/' + up.body.id, { headers: { Range: 'bytes=0-99' } });
+    assert.strictEqual(r.status, 206);
+    assert.strictEqual(r.headers.get('content-type'), 'audio/mpeg');
+    assert.strictEqual(r.headers.get('content-range'), 'bytes 0-99/300');
+    assert.strictEqual((await r.arrayBuffer()).byteLength, 100);
+  } finally {
+    await s.stop();
+  }
+});
+
+test('bc-axi say --attach (repeatable) uploads the files onto the message, text optional', async () => {
+  const s = await startServerWithLieutenant();
+  try {
+    const mp3 = path.join(s.dir, 'voice.mp3');
+    const txt = path.join(s.dir, 'notes.txt');
+    fs.writeFileSync(mp3, Buffer.alloc(64, 1));
+    fs.writeFileSync(txt, 'hello');
+    const r = await runCli(['say', 'lieutenant:' + LT, '--attach', mp3, '--attach', txt, '--workspace', s.dir], { TMUX: '' });
+    assert.strictEqual(r.code, 0, r.stderr);
+    const chat = await s.api('GET', '/api/chat?target=lieutenant:' + LT);
+    const msg = chat.body.messages[chat.body.messages.length - 1];
+    assert.strictEqual(msg.text, '');
+    assert.deepStrictEqual(msg.attachments.map((a) => [a.name, a.mime, a.size]),
+      [['voice.mp3', 'audio/mpeg', 64], ['notes.txt', 'text/plain; charset=utf-8', 5]]);
+    const served = await fetch(s.base + '/api/attachments/' + msg.attachments[0].id);
+    assert.strictEqual(served.headers.get('content-type'), 'audio/mpeg');
+  } finally {
+    await s.stop();
+  }
+});
+
+test('an untyped upload is served by its extension: audio plays, a page renders still sandboxed', async () => {
+  const s = await startServerWithLieutenant();
+  try {
+    for (const [name, ctype] of [['memo.mp3', 'audio/mpeg'], ['clip.webm', 'video/webm'], ['page.html', 'text/html; charset=utf-8'], ['blob.bin', 'application/octet-stream']]) {
+      const up = await s.api('POST', '/api/attachments', { name, mime: '', dataBase64: b64('x') });
+      const res = await fetch(s.base + '/api/attachments/' + up.body.id);
+      assert.strictEqual(res.headers.get('content-type'), ctype, name);
+      assert.strictEqual(res.headers.get('content-security-policy'), 'sandbox', name);
+    }
+  } finally {
+    await s.stop();
+  }
+});

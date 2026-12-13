@@ -57,7 +57,7 @@ const opts = {
   textFile: null, bodyFile: null, charterFile: null,
   title: null, column: null, id: null, type: null, owner: null, lieutenant: null,
   name: null, color: null, avatar: null, prefix: null,
-  level: null, kind: null, actor: null, reason: null, note: null, attrs: [], labels: [], json: false,
+  level: null, kind: null, actor: null, reason: null, note: null, attrs: [], labels: [], attach: [], json: false,
   wakeOwner: false,
   worker: null, ttl: null, spawn: false, harness: null,
   playbook: null, briefFile: null, resume: false, outcome: null, model: null, effort: null, park: false,
@@ -94,6 +94,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--ttl') opts.ttl = parseFloat(argv[++i]);
   else if (a === '--attr') opts.attrs.push(argv[++i]);
   else if (a === '--label') opts.labels.push(argv[++i]);
+  else if (a === '--attach') opts.attach.push(argv[++i]);
   else if (a === '--json') opts.json = true;
   else if (a === '--spawn') opts.spawn = true;
   else if (a === '--onboard') opts.onboard = true;
@@ -1212,11 +1213,19 @@ async function cmdArtifactWrite() {
 const ATTACH_MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
   '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.avif': 'image/avif',
-  '.pdf': 'application/pdf', '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+  '.pdf': 'application/pdf', '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
   '.log': 'text/plain; charset=utf-8', '.json': 'application/json', '.csv': 'text/csv',
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg',
 };
+async function uploadFile(file) {
+  let data;
+  try { data = fs.readFileSync(file); }
+  catch (e) { die('cannot read ' + file + ': ' + e.message); }
+  const name = path.basename(file);
+  const mime = ATTACH_MIME[path.extname(name).toLowerCase()] || 'application/octet-stream';
+  return request('POST', '/api/attachments', { name, mime, dataBase64: data.toString('base64') });
+}
 async function cmdAttach() {
   const file = positional[0];
   if (!file) {
@@ -1226,12 +1235,7 @@ async function cmdAttach() {
       '  relative path does NOT resolve in either, an attachment id always does.\n' +
       '  --json prints {id, uri, name, mime, size, markdown}.');
   }
-  let data;
-  try { data = fs.readFileSync(file); }
-  catch (e) { die('cannot read ' + file + ': ' + e.message); }
-  const name = path.basename(file);
-  const mime = ATTACH_MIME[path.extname(name).toLowerCase()] || 'application/octet-stream';
-  const r = await request('POST', '/api/attachments', { name, mime, dataBase64: data.toString('base64') });
+  const r = await uploadFile(file);
   const line = '![' + r.name + '](' + r.uri + ')';
   if (opts.json) return console.log(JSON.stringify({ ...r, markdown: line }, null, 2));
   console.log(r.id);
@@ -1601,9 +1605,12 @@ async function cmdScheduleRemove() {
 // ---------- conversation & delivery ----------
 async function cmdSay() {
   const target = positional[0];
-  if (!target || !TARGET_RE.test(target)) die('usage: bc-axi say <lieutenant:ID|card:ID> [--actor a] [--text-file f|-]  (text from --text-file or stdin)');
-  const text = readInput(opts.textFile);
+  if (!target || !TARGET_RE.test(target)) die('usage: bc-axi say <lieutenant:ID|card:ID> [--actor a] [--text-file f|-] [--attach path]...  (text from --text-file or stdin; with --attach and no --text-file the text is empty)');
+  // --attach without --text-file sends the files alone: never wait on a stdin
+  // nobody is writing to.
+  const text = opts.attach.length && !opts.textFile ? '' : readInput(opts.textFile);
   const body = { target, text_md: text };
+  if (opts.attach.length) body.attachments = await Promise.all(opts.attach.map(async (f) => (await uploadFile(f)).id));
   // Author self-identification, like drain/ack: the server resolves the
   // caller's tmux session to its lieutenant so a say to another lieutenant's
   // chat or card is stamped as the CALLER, not the target. --actor overrides.
@@ -2062,7 +2069,7 @@ if (!commands[cmd]) {
     '                                         --source <n> names the caller on both the timeline entry\n' +
     '                                         and the queue item, so a drain says who woke you\n' +
     '  notify [--kind K] [--text-file f|-]    board-level notification (no card)\n' +
-    '  say <lieutenant:ID|card:ID> [--actor a] [--text-file f|-]\n' +
+    '  say <lieutenant:ID|card:ID> [--actor a] [--text-file f|-] [--attach path]...\n' +
     '                                         post a chat message; a card thread\'s interlocutor is\n' +
     '                                         the owning lieutenant (lieutenant-main says also notify).\n' +
     '                                         A card-thread say by anyone but the owner (e.g. its\n' +
