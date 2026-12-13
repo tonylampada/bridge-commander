@@ -7,7 +7,7 @@ Everything here is optional. A board with none of it configured works the same, 
 | Feature | What you get | Needs |
 |---|---|---|
 | **TTS** | 🔊 on lieutenant messages; new messages spoken aloud | a TTS engine ([voxbench](https://github.com/tonylampada/voxbench)) + `tts` config + a voice picked |
-| **Dictation** | 🎤 in the chat composer: the chat panel shows the words as you speak, then send or edit | an STT engine ([whisper_server](https://github.com/tonylampada/whisper_server)) + `stt` config + **https** |
+| **Dictation** | the mic in the chat composer: your words are written at the caret as you speak, then send or edit | an STT engine ([whisper_server](https://github.com/tonylampada/whisper_server)) + `stt` config + **https** |
 | **Call mode** | 📞 in a lieutenant's chat header: hands-free voice call | **both** TTS and STT + **https** |
 | **Push** | board events and chat on your phone's lock screen | **https** only — no engine, no config (see the README) |
 
@@ -50,7 +50,7 @@ reload of the board picks up a change.
   voice until someone picks one in ⚙️ → voice — **and with no voice the board stays silent**,
   on purpose, and says so.
 - **`tts.params`** — engine knobs, passed as-is (`curl localhost:8883/v1/params` lists them).
-- **`stt.url`** — the whisper server's base URL. Absent = no 🎤, no 📞.
+- **`stt.url`** — the whisper server's base URL. Absent = no mic, no 📞.
 - **`publicUrl`** — the board's https address, if it has one. A page opened over plain http
   points there when it needs the microphone.
 
@@ -88,20 +88,30 @@ is the auth boundary:
 
 ## Dictating
 
-Tap 🎤 and the chat panel becomes the message: the composer's text with your words arriving
-live where the caret was (or over the selection), a waveform and a clock.
+The composer is a sheet: one line at rest, growing with the text. Drag its grabber to any
+height (it settles at 40, 60 and 85% of the chat panel), or tap the grabber to jump between
+resting and tall.
+
+The mic is its centre button. Tap it and the sheet lifts to half the panel; your words are
+written live where the caret was (or over the selection), in the same field you type in, with
+a waveform and a clock either side of the button.
 
 | | Key | |
 |---|---|---|
 | **↑ send** | `Enter` | sends the message as it now reads |
-| **■ edit** | | puts it in the composer, caret right after the new piece, keyboard up |
-| **✕** | `Esc` | discards the take; the composer is as you left it |
+| **■ edit** (the mic button, during a take) | | keeps the text, caret right after the new piece, keyboard up |
+| **✕** | `Esc` | discards the take; the field is as you left it |
 
 - Dictate in pieces: each take is its own short recording, placed at the caret. Edit, move the
-  caret, tap 🎤 again.
+  caret, tap the mic again.
 - The live text is a preview (the engine is asked about the audio so far every ~1.5 s). What is
-  sent or put in the composer is one transcription of the whole take, made when you end it.
-- If that last transcription fails, the view stays with the recording kept: ↑ or ■ tries again.
+  sent or left in the field is one transcription of the whole take, made when you end it. The
+  piece is highlighted for a moment as it lands.
+- If that last transcription fails, the take stays on screen with the recording kept: ↑ or ■
+  tries again.
+- Typing is unchanged: `Enter` is a newline, `Cmd/Ctrl+Enter` sends. `Enter` sends only while a
+  take is on.
+- On a phone the sheet sits on the keyboard, and the Chat/Board row steps aside while it is up.
 
 ## Muting a call
 
@@ -171,7 +181,7 @@ nvidia-smi` prints your card):
 
 5. **In the browser**
    - ⚙️ → voice: pick a voice, turn 🔊 on, press 🔊 on a lieutenant message — it speaks.
-   - 🎤 in the composer: say a sentence — it appears as you speak; ■ puts it in the text box.
+   - the mic in the composer: say a sentence — it appears at the caret as you speak; ■ leaves it there with the keyboard up.
    - 📞 in a lieutenant's chat header: say something ending in "câmbio" — the turn posts, the
      reply is spoken back. Hang up.
    - ⚙️ → 📲: turn push on, press **test** — the notification arrives with the board closed.

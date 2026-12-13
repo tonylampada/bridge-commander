@@ -267,9 +267,10 @@ body.resizing { user-select: none; cursor: col-resize; }
    it a lot. 18px here, 20px on a phone (the mobile block). */
 #chat { --ctl: 44px; --fs: 18px; --lh: 26px; }
 /* Heights are percentages of #chat, never of the window: on a desktop the chat
-   is a side panel. The feed above always keeps 64px. */
+   is a side panel. The chat above always keeps 100px — its head, and the 56px
+   of feed that #chat-feed's min-height holds (sheet.js HEADROOM is this number). */
 .sheet {
-  position: relative; z-index: 2; flex: 0 1 auto; min-height: 0; max-height: calc(100% - 64px);
+  position: relative; z-index: 2; flex: 0 1 auto; min-height: 0; max-height: calc(100% - 100px);
   display: flex; flex-direction: column; background: var(--panel);
   border-top: 1px solid var(--line2); border-radius: 22px 22px 0 0;
   box-shadow: 0 -14px 34px rgba(0, 0, 0, .45);

@@ -884,3 +884,179 @@ test('one take after another: each opens its own microphone and closes it', asyn
   assert.equal(tracksStopped, 2);
   assert.equal(p.sent.length, 1);
 });
+
+// ---- the take lives in the sheet ----------------------------------------------
+
+test('the page is told every change, in order: rec → busy → idle, and the sheet re-measures on each', async () => {
+  fakePage();
+  const p = await page();
+  assert.deepEqual(p.changes, ['idle']);               // mounted
+  await p.open();
+  feed(5);
+  p.send.onclick();
+  await until(() => p.state() === 'sent');
+  assert.deepEqual(p.changes, ['idle', 'idle', 'rec', 'busy', 'idle']);   // the second idle is `opening`: the button pulses, the sheet stays
+  assert.equal(p.mic.active(), false);
+});
+
+test('■: the landed piece stays highlighted in the mirror for a moment, then the textarea takes over', async () => {
+  fakePage();
+  engine = (n, size) => (size === WAV(6) ? 'dois' : 'prévia');
+  const p = await page({ doneMs: 30 });
+  p.type('um três', 2);                                // "um| três"
+  await p.open();
+  feed(6);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  // at rest as far as the machine goes: the text is in the box, the caret after the piece, the keyboard his
+  assert.equal(p.input.value, 'um dois três');
+  assert.deepEqual(p.input.caret, [7, 7]);
+  assert.equal(p.mic.active(), false);
+  // and the mirror still shows it, the piece marked
+  assert.equal(p.ui(), 'done');
+  assert.equal(p.root.hidden, false);
+  assert.equal(p.shown(), 'um dois três');
+  assert.equal(p.live.textContent, 'dois');
+  assert.match(p.live.className, /dict-landed/);
+  assert.equal(p.status.textContent, 'in the text');
+  assert.equal(p.discard.hidden, true);                // there is no take left to throw away
+  await until(() => p.ui() === 'idle', 'the highlight to pass');
+  assert.equal(p.root.hidden, true);
+  assert.doesNotMatch(p.live.className, /dict-landed/);
+  assert.equal(p.input.value, 'um dois três');         // nothing moved when the mirror stepped aside
+  assert.deepEqual(p.input.caret, [7, 7]);
+  assert.equal(p.changes[p.changes.length - 2], 'done');
+});
+
+test('the highlight ends the moment he types, or taps the text', async () => {
+  fakePage();
+  const p = await page({ doneMs: 5000 });
+  await p.open();
+  feed(5);
+  p.stop.onclick();
+  await until(() => p.ui() === 'done');
+  p.input.value = 'olá capitão!';
+  p.input.dispatchEvent({ type: 'input' });            // a key
+  assert.equal(p.ui(), 'idle');
+  assert.equal(p.root.hidden, true);
+  assert.equal(p.input.value, 'olá capitão!');
+
+  await p.open();                                      // a second take, ended the same way
+  feed(5);
+  p.stop.onclick();
+  await until(() => p.ui() === 'done');
+  const focused = p.input.focused;
+  p.root.onclick();                                    // a tap on the highlighted text
+  assert.equal(p.ui(), 'idle');
+  assert.equal(p.input.focused, focused + 1);          // is a tap on the field
+});
+
+test('the mic tapped during the highlight starts the next take at once', async () => {
+  fakePage();
+  const p = await page({ doneMs: 5000 });
+  await p.open();
+  feed(5);
+  p.stop.onclick();
+  await until(() => p.ui() === 'done');
+  p.type(p.input.value, 3);                            // "olá| capitão"
+  await p.open();
+  assert.equal(p.state(), 'recording');
+  assert.equal(p.ui(), 'rec');
+  assert.equal(p.before.textContent, 'olá ');          // the mirror is this take's, not the last one's highlight
+  assert.equal(p.live.textContent, '');
+  assert.doesNotMatch(p.live.className, /dict-landed/);
+  key('Escape');
+  await wait(20);
+  assert.equal(p.ui(), 'idle');                        // and the old highlight's clock does not come back for it
+});
+
+test('he types while the engine reads the final: the mirror follows the box, the piece lands at his caret', async () => {
+  fakePage();
+  let answer;
+  engine = (n, size) => (size === WAV(6) ? new Promise((r) => { answer = r; }) : 'prévia');
+  const p = await page();
+  p.type('um', 2);
+  await p.open();
+  feed(3);
+  await until(() => p.live.textContent === 'prévia');
+  feed(3);
+  p.stop.onclick();                                    // ■: the textarea has the keyboard, under the mirror
+  await until(() => !!answer);
+  p.type('um e meio,', 10);
+  p.input.dispatchEvent({ type: 'input' });
+  assert.equal(p.before.textContent, 'um e meio, ');   // what he typed shows, with the live words after it
+  assert.equal(p.live.textContent, 'prévia');
+  answer({ ok: true, status: 200, json: async () => ({ text: 'dois' }) });
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'um e meio, dois');
+  assert.deepEqual(p.input.caret, [15, 15]);
+});
+
+test('he types while the permission prompt is up: the take goes where his caret is when recording starts', async () => {
+  fakePage();
+  let grant;
+  gum = () => new Promise((r) => { grant = () => r(fakeStream()); });
+  const p = await page();
+  p.type('a', 1);
+  p.btn.onclick();
+  assert.equal(p.state(), 'opening');
+  p.type('a b c', 3);                                  // "a b| c"
+  grant();
+  await until(() => p.state() === 'recording');
+  assert.equal(p.before.textContent, 'a b ');
+  assert.equal(p.after.textContent, ' c');
+  feed(5);
+  p.stop.onclick();
+  await until(() => p.state() === 'edit');
+  assert.equal(p.input.value, 'a b olá capitão c');
+});
+
+test('the waveform spreads from the mic: the newest bar is the one next to it on both sides', async () => {
+  fakePage();
+  engine = () => new Promise(() => {});                // the text is not the point here
+  const p = await page();
+  const [, , left, , right] = p.shell.children;
+  const bars = (wing) => find(wing, 'dict-wave').children.map((b) => b.style.transform);
+  await p.open();
+  await wait(100);                                     // a meter tick with nothing heard yet
+  feed(3, 0.5);
+  await until(() => bars(left)[23] !== 'scaleY(0.08)', 'a loud bar');
+  const l = bars(left), r = bars(right);
+  assert.equal(l.length, 24);
+  assert.equal(l[23], r[0]);                           // the newest, either side of the button
+  assert.equal(l[0], 'scaleY(0.08)');                  // the far ends have not been reached yet
+  assert.equal(r[23], 'scaleY(0.08)');
+  assert.deepEqual(l.slice().reverse(), r);            // mirrored
+  key('Escape');
+});
+
+test('at the end of a take a desktop gets its field back; a phone gets no keyboard it did not ask for', async () => {
+  fakePage();
+  const p = await page();
+  await p.open();
+  feed(5);
+  p.send.onclick();
+  await until(() => p.state() === 'sent');
+  assert.equal(p.input.focused, 1);                    // ↑ on a desktop: carry on typing
+  await p.open();
+  key('Escape');
+  assert.equal(p.input.focused, 2);                    // ✕ too
+
+  fakePage();
+  global.matchMedia = (q) => ({ matches: q === '(pointer: coarse)' });
+  try {
+    const q = await page();
+    await q.open();
+    feed(5);
+    q.send.onclick();
+    await until(() => q.state() === 'sent');
+    await q.open();
+    key('Escape');
+    assert.equal(q.input.focused, 0);                  // only ■ raises the keyboard
+    await q.open();
+    feed(5);
+    q.stop.onclick();
+    assert.equal(q.input.focused, 1);                  // inside the tap
+    await until(() => q.state() === 'edit');
+  } finally { delete global.matchMedia; }
+});

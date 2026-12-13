@@ -17,7 +17,7 @@
 
 export const SHEET = {
   MIN: 96,                  // the shortest a drag can leave it
-  HEADROOM: 64,             // what the chat above always keeps (app.css max-height)
+  HEADROOM: 100,            // what the chat above always keeps: its head and a line of feed (app.css)
   REST_BELOW: 150,          // released shorter than this, it goes back to resting
   STOPS: [0.4, 0.6, 0.85],  // soft stops, as fractions of the panel
   SNAP: 20,                 // how close to a stop a release has to be to take it
