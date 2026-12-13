@@ -475,7 +475,7 @@ export function renderChat() {
   const switched = viewKey !== lastViewKey;
   lastViewKey = viewKey;
   if (target !== feed.key) { mainExpanded = false; collapsedHidden = -1; resetOlder(); closeSlash(); } // each conversation starts collapsed (and drops the slash picker)
-  const pinned = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 48;
+  const pinned = feedPinned || feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 48;
 
   const blocks = []; // {html, msg?} — msg only on lieutenant bubbles, for speak wiring
   let lastDay = '';
@@ -768,11 +768,26 @@ const sheet = mountSheet({
 function syncSheet() { if (sheet) sheet.sync(); }
 // The phone's keyboard: the page follows the visible viewport while it is up.
 followViewport({ vv: window.visualViewport, root: document.documentElement, body: document.body, win: window });
-// The sheet changing height changes the feed's: a reader at the newest message
-// stays there, anyone scrolled up is left where they were.
+// Is the reader following the conversation? Yes until he scrolls UP, and yes
+// again once he is back at the newest message. Position alone cannot answer
+// it: the feed's box changes under him (the sheet growing, the keyboard) and
+// its content grows without him (a picture finishing its load), and neither
+// is him leaving. While he follows, every such change lands him at the bottom.
 let feedPinned = true;
-feedEl.addEventListener('scroll', () => { feedPinned = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 48; }, { passive: true });
-if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { if (feedPinned) feedEl.scrollTop = feedEl.scrollHeight; }).observe(feedEl);
+let feedTop = 0;
+feedEl.addEventListener('scroll', () => {
+  const top = feedEl.scrollTop;
+  if (feedEl.scrollHeight - top - feedEl.clientHeight < 48) feedPinned = true;
+  else if (top < feedTop - 1) feedPinned = false;
+  feedTop = top;
+}, { passive: true });
+const pinFeed = () => { if (feedPinned) feedEl.scrollTop = feedEl.scrollHeight; };
+// the sheet changed height, so the feed did
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(pinFeed).observe(feedEl);
+// A picture has no height until it loads, and a rebuilt feed loads its pictures
+// again: without this the message he just sent ends up under the fold. (`load`
+// does not bubble; the capture phase sees it.)
+feedEl.addEventListener('load', (e) => { if (e.target && e.target.tagName === 'IMG') pinFeed(); }, true);
 
 // The microphone, if the board has an engine behind /api/stt. mic.js mounts
 // nothing when it does not — a board with no stt block has a sheet with no mic
@@ -993,11 +1008,11 @@ async function send() {
     closeSlash();
     pendingAtts = [];
     renderPendingAtts();
+    render();
     // Sent: the sheet goes back to resting, and on a phone the keyboard goes
     // with it — the next thing he does is read the answer.
     if (sheet) sheet.reset();
     if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) inputEl.blur();
-    render();
     if (text) watchEcho(target, text);
   } catch (e) {
     setSendError(e.message); // a real POST failure: red + input preserved
