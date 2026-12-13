@@ -82,7 +82,7 @@ function feed(n, amp = 0.2, ctx = contexts[contexts.length - 1]) {
 }
 
 function fakeStream() {
-  const track = { stop() { tracksStopped++; }, addEventListener(ev, fn) { if (ev === 'ended') track.ended = fn; } };
+  const track = { stop() { tracksStopped++; }, addEventListener(ev, fn) { track[ev] = fn; } };
   return { getTracks: () => [track], getAudioTracks: () => [track], track };
 }
 
@@ -145,6 +145,7 @@ async function page(over = {}) {
     shell, field, input, errEl, panel, stt: true, partialMs: 4, doneMs: 0,
     onSend: () => sent.push(input.value),
     onChange: (m) => changes.push(m),
+    telemetry: { add() {}, flush() {} },
     ...over,
   });
   const btn = mic ? mic.btn : null;
@@ -1404,4 +1405,49 @@ test('no address bar: "micdebug" in the field and a tap on the mic switches the 
   p.type('micdebug is a word I can still dictate after');
   await p.open();
   assert.equal(p.state(), 'recording');
+});
+
+test('mic telemetry follows a tap through an interruption and beacons the hide transitions in order', async () => {
+  fakePage();
+  const beacons = [];
+  navigator.sendBeacon = (url, blob) => { beacons.push({ url, blob }); return true; };
+  const stream = fakeStream();
+  gum = async () => stream;
+  const p = await page({ telemetry: undefined, hideEnds: true });
+  p.type('private draft');
+  for (const type of ['pointerdown', 'click']) {
+    for (const fn of docOn[type]) fn({ type, target: { closest: () => p.btn } });
+  }
+  await p.open();
+  contexts[0].state = 'interrupted';
+  contexts[0].onstatechange();
+  stream.track.mute();
+  stream.track.unmute();
+  hide();
+  assert.equal(beacons.length, 1);
+  assert.equal(beacons[0].url, '/api/mic/log');
+  const raw = await beacons[0].blob.text();
+  assert.doesNotMatch(raw, /private draft/);
+  const { events } = JSON.parse(raw);
+  assert.deepEqual(events.map(e => e.seq), events.map((_, i) => i + 1));
+  assert.match(events.map(e => e.msg).join('|'),
+    /pointerdown mic.*click mic.*handler.*getUserMedia call.*recording.*audio interrupted.*track mute.*track unmute.*hidden.*finalizing.*discarded/);
+});
+
+test('late getUserMedia rejection and timeout survive a refused beacon without sending exception text', async () => {
+  fakePage();
+  let fail;
+  gum = () => new Promise((_, reject) => { fail = reject; });
+  navigator.sendBeacon = () => false;
+  const posts = [];
+  global.fetch = async (url, init) => posts.push({ url, ...init });
+  const p = await page({ telemetry: undefined, openMs: 5 });
+  await p.open();
+  fail(new DOMException('private reason', 'NotAllowedError'));
+  await tick();
+  for (const fn of winOn.pagehide) fn({ persisted: true });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].keepalive, true);
+  assert.match(posts[0].body, /no answer.*late getUserMedia failed NotAllowedError.*pagehide persisted/);
+  assert.doesNotMatch(posts[0].body, /private reason/);
 });

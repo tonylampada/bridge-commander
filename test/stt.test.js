@@ -170,3 +170,23 @@ test('no stt block: an upgrade on the prefix is refused', async () => {
     assert.equal(outcome, 'dropped');
   } finally { await s.stop(); }
 });
+
+test('mic log appends ordered events with client UI and server metadata, rejects malformed batches', async () => {
+  const s = await startServer();
+  try {
+    const file = path.join(s.dir, '.bridge-commander', 'miclog.jsonl');
+    const event = { seq: 1, at: Date.now(), state: 'opening', msg: 'getUserMedia call' };
+    const send = (events) => fetch(s.base + '/api/mic/log', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'test phone' },
+      body: JSON.stringify({ page: 'abc-123', ui: 'deadbeef', events }),
+    });
+    assert.equal((await send([event, { ...event, seq: 2, extra: 'private' }])).status, 204);
+    assert.equal((await send([{ ...event, seq: 3 }])).status, 204);
+    assert.equal((await send([event, null])).status, 400);
+    assert.equal((await send(Array(25).fill(event))).status, 400);
+    const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(rows.map(r => r.seq), [1, 2, 3]);
+    assert.ok(Date.parse(rows[1].ts));
+    assert.deepEqual(rows[1], { ...event, seq: 2, ts: rows[1].ts, ua: 'test phone', ui: 'deadbeef', page: 'abc-123' });
+  } finally { await s.stop(); }
+});

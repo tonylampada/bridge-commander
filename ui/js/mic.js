@@ -114,6 +114,43 @@ const DEBUG_KEY = 'bc.micdebug';
 const DEBUG_WORD = 'micdebug';   // typed in the field, then the mic tapped: the switch with no address bar
 const LOG_MAX = 14;
 
+// One sequence per mounted composer. Keep the version of the module the
+// phone loaded, even if the server has moved on by the time it wakes up.
+function micLog() {
+  const ui = /\/ui\/v\/([a-f0-9]+)\//.exec(import.meta.url)?.[1] || 'unversioned';
+  const page = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  const events = [];
+  let seq = 0, timer;
+  function flush(hiding = false) {
+    clearTimeout(timer);
+    timer = null;
+    if (!events.length) return;
+    const body = JSON.stringify({ ui, page, events: events.splice(0) });
+    const url = '/api/mic/log';
+    try {
+      if (hiding && navigator.sendBeacon?.(url, new Blob([body], { type: 'application/json' }))) return;
+    } catch {}
+    try {
+      fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/json' }, keepalive: true }).catch(() => {});
+    } catch {}
+  }
+  return {
+    add(state, msg) {
+      events.push({ seq: ++seq, at: Date.now(), state, msg: msg.slice(0, 180) });
+      if (events.length >= 24) flush();
+      else if (!timer) timer = setTimeout(flush, 500);
+    },
+    flush,
+  };
+}
+
+// Browser errors can quote arbitrary response content. Only send the class,
+// HTTP status or our own timeout, never error text, audio or composer contents.
+function fault(e) {
+  if (/^(HTTP \d{3}|no answer in \d+s)$/.test(e?.message)) return e.message;
+  return /^[A-Za-z]+Error$/.test(e?.name) ? e.name : 'Error';
+}
+
 // ── the state machine ───────────────────────────────────────────────────────
 export const MIC_STATES = ['idle', 'opening', 'recording', 'finalizing', 'failed', 'sent', 'edit', 'discarded'];
 const RESTING = new Set(['idle', 'sent', 'edit', 'discarded']);
@@ -217,7 +254,7 @@ export function mountMic({
   partialMs = PARTIAL_MS, segmentMs = SEGMENT_MS, doneMs = DONE_MS,
   openMs = OPEN_MS, retapMs = RETAP_MS, soundMs = SOUND_MS,
   partialWaitMs = PARTIAL_WAIT_MS, finalWaitMs = FINAL_WAIT_MS,
-  hideEnds, debug,
+  hideEnds, debug, telemetry = micLog(),
 }) {
   if (!stt || !shell || !input) return null;
 
@@ -240,7 +277,9 @@ export function mountMic({
   // What happened, in the order it happened — kept always (it is a dozen
   // strings), shown only when he asked for it.
   const log = [];
-  const note = (msg) => {
+  const trace = (msg) => telemetry.add(state, msg);
+  const note = (msg, remote = msg) => {
+    trace(remote);
     log.push(new Date().toTimeString().slice(0, 8) + ' ' + msg);
     if (log.length > LOG_MAX) log.shift();
     if (debug) view.debug(log, errEl);
@@ -318,7 +357,9 @@ export function mountMic({
     if (t.stream) { for (const tr of t.stream.getTracks()) { try { tr.stop(); } catch (e) {} } t.stream = null; }
     if (t.ctx) {
       try { t.ctx.onstatechange = null; } catch (e) {}
-      try { const p = t.ctx.close(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+      const closed = () => trace('audio closed for ' + t.tapped);
+      const failed = (e) => trace('close failed ' + fault(e));
+      try { t.ctx.close()?.then(closed, failed); } catch (e) { failed(e); }
       t.ctx = null;
     }
     if (!t.ended) t.ended = Date.now();
@@ -346,7 +387,8 @@ export function mountMic({
   function wake(t) {
     const c = t.ctx;
     if (!c || !c.resume || c.state === 'running' || c.state === 'closed') return;
-    try { const p = c.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+    const failed = (e) => trace('resume failed ' + fault(e));
+    try { c.resume()?.catch(failed); } catch (e) { failed(e); }
   }
 
   async function begin() {
@@ -381,12 +423,17 @@ export function mountMic({
     // iOS starts one suspended, and only a gesture may wake it.
     try {
       t.ctx = new AC();
+      t.ctx.onstatechange = () => {
+        if (t !== take || !t.ctx) return;
+        note('audio ' + audioOf(t));
+        if (t.stream) wake(t);
+      };
       wake(t);
     } catch (e) {
-      note('AudioContext threw: ' + why(e));
+      note('AudioContext threw: ' + why(e), 'AudioContext threw: ' + fault(e));
       return refuse('the recorder refused: ' + why(e));
     }
-    note('audio ' + audioOf(t) + ', asking for the microphone');
+    note('audio ' + audioOf(t) + ', getUserMedia call for ' + t.tapped);
     // A getUserMedia that never answers (a phone back from the background can
     // do that) must not own the button: the wait has an end, and it says so.
     t.openTimer = setTimeout(() => {
@@ -401,18 +448,33 @@ export function mountMic({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
     } catch (e) {
-      if (t !== take) return;
-      note('getUserMedia failed: ' + ((e && e.name) || '') + ' ' + why(e));
+      if (t !== take) return trace('late getUserMedia failed ' + fault(e) + ' for ' + t.tapped);
+      note('getUserMedia failed: ' + ((e && e.name) || '') + ' ' + why(e), 'getUserMedia failed: ' + fault(e));
       return refuse(e && e.name === 'NotAllowedError'
         ? 'microphone permission refused — allow it for this site, then tap again'
         : 'no microphone: ' + why(e));
     }
     // Escape landed while the permission prompt was up, or the wait ran out:
     // the stream is nobody's.
-    if (t !== take) { for (const tr of stream.getTracks()) { try { tr.stop(); } catch (e) {} } return; }
+    if (t !== take) {
+      trace('late getUserMedia resolved for ' + t.tapped);
+      for (const tr of stream.getTracks()) { try { tr.stop(); } catch (e) {} }
+      return;
+    }
     clearTimeout(t.openTimer); t.openTimer = null;
     try {
       t.stream = stream;
+      // AirPods taken out, the input unplugged: what was heard is kept, and lands
+      // in the field as if he had pressed ■.
+      const track = stream.getAudioTracks && stream.getAudioTracks()[0];
+      for (const kind of ['mute', 'unmute', 'ended']) {
+        track?.addEventListener?.(kind, () => {
+          if (t !== take || !t.stream) return;
+          note('track ' + kind);
+          if (kind === 'ended') finish('edit');
+        });
+      }
+      note('microphone open: track ' + ((track && track.readyState) || '?') + (track && track.muted ? ' MUTED' : '') + ', audio ' + audioOf(t));
       t.rate = t.ctx.sampleRate || 48000;
       t.frameMs = FRAME / t.rate * 1000;
       t.src = t.ctx.createMediaStreamSource(stream);
@@ -425,6 +487,10 @@ export function mountMic({
         if (t !== take || state !== 'recording') return;
         const f = new Float32Array(e.inputBuffer.getChannelData(0));
         t.frames.push(f);
+        if (!t.signal && f.some((sample) => sample !== 0)) {
+          t.signal = true;
+          trace('first nonzero frame ' + t.frames.length);
+        }
         t.levels.push(rmsDb(f));
         if (t.frames.length === 1) note('first sound after ' + (Date.now() - t.started) + 'ms');
       };
@@ -434,22 +500,11 @@ export function mountMic({
       // Opening the microphone moved the phone's audio session, and the context
       // resumed inside the tap may be standing still again: ask once more now,
       // and every time it says it stopped.
-      t.ctx.onstatechange = () => {
-        if (t !== take) return;
-        note('audio ' + audioOf(t));
-        wake(t);
-      };
       wake(t);
     } catch (e) {
-      note('recorder threw: ' + why(e));
+      note('recorder threw: ' + why(e), 'recorder threw: ' + fault(e));
       return refuse('the recorder refused: ' + why(e));
     }
-    // AirPods taken out, the input unplugged: what was heard is kept, and lands
-    // in the field as if he had pressed ■.
-    const track = stream.getAudioTracks && stream.getAudioTracks()[0];
-    if (track && track.addEventListener) track.addEventListener('ended', () => { if (t === take) { note('track ended'); finish('edit'); } });
-    note('microphone open: track ' + ((track && track.readyState) || '?') + (track && track.muted ? ' MUTED' : '') + ', audio ' + audioOf(t));
-
     // He may have typed while the permission prompt was up: the caret that
     // counts is the one he has as the recording starts.
     t.at = { value: input.value || '', start: input.selectionStart, end: input.selectionEnd };
@@ -518,7 +573,9 @@ export function mountMic({
     const req = t.req = request();
     try {
       text = await answer(req, transcribe(t.frames.slice(t.cut, stop), t.rate, req.signal), partialWaitMs);
-    } catch (e) { /* a preview that failed is a preview that did not update */ }
+    } catch (e) {
+      if (t.req === req) trace('preview failed: ' + fault(e));
+    }
     if (t.req === req) t.req = null;
     if (t !== take || state !== 'recording') return;
     if (text !== null) {
@@ -564,7 +621,8 @@ export function mountMic({
     } catch (e) {
       if (t !== take || t.req !== req) return;   // ✕ landed, or the take was asked again
       t.req = null;
-      note('final failed after ' + (Date.now() - began) + 'ms: ' + why(e));
+      const prefix = 'final failed after ' + (Date.now() - began) + 'ms: ';
+      note(prefix + why(e), prefix + fault(e));
       if (go('error')) say('transcription failed: ' + why(e) + ' — ↑ or ■ tries again, ✕ discards');
       return;
     }
@@ -625,6 +683,9 @@ export function mountMic({
   // microphone is let go now, while this code still runs, and what was heard is
   // on its way to the engine. Nothing here waits for an answer.
   function leave(kind, sure) {
+    try { putAway(kind, sure); } finally { telemetry.flush(true); }
+  }
+  function putAway(kind, sure) {
     note(kind);
     if (!sure && !hideEnds) return;
     away = true;
@@ -638,6 +699,8 @@ export function mountMic({
   // answer: it is asked again now rather than waited for.
   function back(kind) {
     note(kind);
+    buttonStatus();
+    permission();
     const was = away;
     away = false;
     const t = take;
@@ -655,8 +718,8 @@ export function mountMic({
     document.addEventListener('resume', () => back('resume'));
   }
   if (typeof window !== 'undefined' && window.addEventListener) {
-    window.addEventListener('pagehide', () => leave('pagehide', true));
-    window.addEventListener('pageshow', (e) => { if (e && e.persisted) back('pageshow'); });
+    window.addEventListener('pagehide', (e) => leave(e.persisted ? 'pagehide persisted' : 'pagehide', true));
+    window.addEventListener('pageshow', (e) => { if (e?.persisted) back('pageshow persisted'); else trace('pageshow'); });
   }
 
   // The debug line's switch for a page with no address bar: the word in the
@@ -673,8 +736,36 @@ export function mountMic({
     return true;
   }
 
+  function permission() {
+    try {
+      navigator.permissions?.query({ name: 'microphone' }).then(
+        (p) => trace('permission ' + p.state), () => trace('permission unknown'));
+    } catch {}
+  }
+  function buttonStatus() {
+    trace('button connected=' + btn.isConnected + ' disabled=' + btn.disabled + ' bound=' + (btn.onclick === tap));
+  }
+  // Capture independently of onclick, including a replacement button or an
+  // overlay intercepting a touch in the mic's rectangle.
+  function capture(e) {
+    const target = e.target?.closest?.('#chat-mic');
+    if (!target) {
+      if (e.type !== 'pointerdown' || !btn.isConnected) return;
+      const r = btn.getBoundingClientRect();
+      if (!r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    }
+    trace(e.type + (target === btn ? ' mic' : target ? ' replacement' : ' covered'));
+    buttonStatus();
+  }
+  document.addEventListener?.('pointerdown', capture, true);
+  document.addEventListener?.('click', capture, true);
+  btn.onclick = tap;
+  trace('mounted');
+  permission();
+
   // The centre button is the mic at rest and ■ during a take.
-  btn.onclick = () => {
+  function tap() {
+    trace('handler');
     if (micResting(state)) return debugSwitch() || begin();
     // Still opening after this long, and he tapped again: that microphone is
     // not coming. This tap is a gesture — start over inside it.
@@ -691,7 +782,7 @@ export function mountMic({
     // the keyboard is up when the text lands.
     try { input.focus({ preventScroll: true }); } catch (e) {}
     finish('edit');
-  };
+  }
   view.discard.onclick = () => discard();
   // A tap on the highlighted text is a tap on the field.
   view.mirror.onclick = () => {
